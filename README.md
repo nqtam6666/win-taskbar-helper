@@ -1,15 +1,17 @@
 # win-taskbar-helper
 
-Lightweight native Windows 10 taskbar utility written in Rust.
+[English version (README_EN.md)](./README_EN.md)
 
-## Features
-- **Ctrl + Click on Taskbar Clock**: Instantly toggle between preferred audio output devices (with a brief non-intrusive toast notification).
-- **1-Line Date & Time on Small Taskbar**: Automatically keeps `sTimeFormat` updated with the current date (`hh:mm:ss tt | ddd, MMM dd yyyy`) at midnight without DLL injection.
-- **Native Center Taskbar**: Automatically centers taskbar icons via Windows UI Automation and recovers seamlessly if `explorer.exe` restarts or crashes.
-- **Single Instance**: Enforces a single background process via a named Windows mutex.
+Tiện ích Windows 10 siêu nhẹ viết bằng Rust, chạy ngầm không tốn tài nguyên.
 
-## Build
+## Tính năng
+- **`Ctrl + Click` vào đồng hồ Taskbar**: Chuyển nhanh qua lại giữa các thiết bị phát âm thanh (Loa / Tai nghe) kèm thông báo nhỏ tự tắt.
+- **Hiển thị Ngày + Giờ trên 1 dòng (Small Taskbar)**: Tự động cập nhật `sTimeFormat` (`hh:mm:ss tt | ddd, MMM dd yyyy`) khi qua ngày mới mà không cần Windhawk hay inject DLL.
+- **Căn giữa Taskbar (Native CenterTaskbar)**: Tự động căn giữa các icon trên Taskbar qua Windows UI Automation và tự khôi phục ngay khi `explorer.exe` khởi động lại hoặc crash.
+- **Single Instance**: Chỉ cho phép duy nhất 1 tiến trình chạy ngầm.
+
+## Tự biên dịch (Build)
 ```bash
 cargo build --release
 ```
-The compiled binary is output to `target/release/taskbar_helper.exe`.
+File thực thi sau khi build nằm tại `target/release/taskbar_helper.exe`.
