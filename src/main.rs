@@ -736,7 +736,7 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                 let p_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(border_color));
                 let old_b = SelectObject(dis.hDC, p_brush);
                 let old_p = SelectObject(dis.hDC, p_pen);
-                let _ = RoundRect(dis.hDC, pill_rect.left, pill_rect.top, pill_rect.right, pill_rect.bottom, 20, 20);
+                let _ = RoundRect(dis.hDC, pill_rect.left, pill_rect.top, pill_rect.right, pill_rect.bottom, 6, 6);
                 SelectObject(dis.hDC, old_b);
                 SelectObject(dis.hDC, old_p);
                 let _ = DeleteObject(p_brush);
@@ -747,7 +747,7 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                 let k_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
                 let old_kb = SelectObject(dis.hDC, k_brush);
                 let old_kp = SelectObject(dis.hDC, k_pen);
-                let _ = RoundRect(dis.hDC, knob_x, pill_y + 3, knob_x + 14, pill_y + 17, 14, 14);
+                let _ = RoundRect(dis.hDC, knob_x, pill_y + 3, knob_x + 14, pill_y + 17, 4, 4);
                 SelectObject(dis.hDC, old_kb);
                 SelectObject(dis.hDC, old_kp);
                 let _ = DeleteObject(k_brush);
