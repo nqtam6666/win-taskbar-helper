@@ -41,9 +41,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
     SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
     UnhookWindowsHookEx, WH_MOUSE_LL, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
+    WM_DRAWITEM, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT,
+    WindowFromPoint,
 };
 
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
@@ -567,7 +568,7 @@ unsafe fn show_settings_window() {
 
     let mut work_area = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
-    let w = 420;
+    let w = 460;
     let h = 265;
     let x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
     let y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
@@ -617,9 +618,9 @@ unsafe fn show_settings_window() {
         child
     };
 
-    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 18, 360, 26, ID_CHK_AUDIO);
-    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 50, 360, 26, ID_CHK_CLOCK);
-    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 82, 360, 26, ID_CHK_CENTER);
+    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 18, 400, 26, ID_CHK_AUDIO);
+    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 50, 400, 26, ID_CHK_CLOCK);
+    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 82, 400, 26, ID_CHK_CENTER);
 
     SendMessageW(c1, BM_SETCHECK, WPARAM(if ENABLE_AUDIO.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
     SendMessageW(c2, BM_SETCHECK, WPARAM(if ENABLE_CLOCK.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
@@ -627,11 +628,11 @@ unsafe fn show_settings_window() {
 
     let cur_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
     mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 122, 95, 22, 0);
-    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 118, 190, 26, ID_EDIT_FMT);
-    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x0001, 320, 118, 64, 26, ID_BTN_APPLY_FMT);
+    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 118, 232, 26, ID_EDIT_FMT);
+    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 362, 118, 66, 26, ID_BTN_APPLY_FMT);
 
-    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0, 24, 172, 172, 34, ID_BTN_CLOSE);
-    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0, 212, 172, 172, 34, ID_BTN_EXIT);
+    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 172, 194, 34, ID_BTN_CLOSE);
+    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 234, 172, 194, 34, ID_BTN_EXIT);
 
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -668,6 +669,27 @@ fn restore_defaults_on_exit() {
 
 unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     match msg {
+        WM_DRAWITEM => {
+            let dis = &*(l_param.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT);
+            let id = dis.CtlID as usize;
+            let pressed = (dis.itemState.0 & 0x0001) != 0;
+            let bg_color = match id {
+                ID_BTN_APPLY_FMT => if pressed { 0x00B26200 } else { 0x00D47800 }, // #0078D4
+                ID_BTN_EXIT => if pressed { 0x0016209E } else { 0x001C2BC4 },      // #C42B1C
+                _ => if pressed { 0x00454545 } else { 0x00373333 },                // #333337
+            };
+            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg_color));
+            FillRect(dis.hDC, &dis.rcItem, brush);
+            let _ = DeleteObject(brush);
+
+            let mut buf = [0u16; 64];
+            let len = GetWindowTextW(dis.hwndItem, &mut buf);
+            SetBkMode(dis.hDC, TRANSPARENT);
+            SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+            let mut r = dis.rcItem;
+            DrawTextW(dis.hDC, &mut buf[..len as usize], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            LRESULT(1)
+        }
         WM_CTLCOLORSTATIC => {
             let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
             SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00F3F3F3));
