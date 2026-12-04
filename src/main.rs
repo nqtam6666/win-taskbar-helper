@@ -32,18 +32,21 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect, HWND_BROADCAST,
-    KillTimer, MSG, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SPI_GETWORKAREA,
-    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageTimeoutW, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_DESTROY,
-    WM_LBUTTONDOWN, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
+    BM_GETCHECK, BM_SETCHECK, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect,
+    GetWindowTextW, HWND_BROADCAST, KillTimer, MSG, PostQuitMessage, RegisterClassW,
+    SMTO_ABORTIFHUNG, SPI_GETWORKAREA, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
+    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    UnhookWindowsHookEx, WH_MOUSE_LL, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
 };
 
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
+static SETTINGS_HWND: AtomicIsize = AtomicIsize::new(0);
 static mut TOAST_TEXT: String = String::new();
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
 
@@ -238,7 +241,8 @@ fn toggle_preferred_devices() -> Option<String> {
 }
 
 unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
-    if n_code >= 0 && w_param.0 as u32 == WM_LBUTTONDOWN {
+    let msg = w_param.0 as u32;
+    if n_code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
         let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
         if ctrl_down {
             let info = *(l_param.0 as *const MSLLHOOKSTRUCT);
@@ -248,8 +252,12 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
                 let len = GetClassNameW(hwnd, &mut buf);
                 let class_name = String::from_utf16_lossy(&buf[..len as usize]);
                 if class_name == "TrayClockWClass" {
-                    if let Some(name) = toggle_preferred_devices() {
-                        show_toast(&name);
+                    if msg == WM_LBUTTONDOWN {
+                        if let Some(name) = toggle_preferred_devices() {
+                            show_toast(&name);
+                        }
+                    } else {
+                        show_settings_window();
                     }
                     return LRESULT(1);
                 }
@@ -482,8 +490,149 @@ fn start_clock_date_sync() {
     });
 }
 
+const ID_CHK_AUDIO: usize = 101;
+const ID_CHK_CLOCK: usize = 102;
+const ID_CHK_CENTER: usize = 103;
+const ID_EDIT_DEV1: usize = 104;
+const ID_EDIT_DEV2: usize = 105;
+const ID_BTN_SAVE: usize = 106;
+const ID_BTN_EXIT: usize = 107;
+
+unsafe fn w_str(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn show_settings_window() {
+    let existing = SETTINGS_HWND.load(Ordering::Relaxed);
+    if existing != 0 {
+        let hwnd = HWND(existing as *mut _);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        return;
+    }
+
+    let h_inst = GetModuleHandleW(None).unwrap_or_default();
+    let cls = w_str("TaskbarHelperSettings");
+    let title = w_str("Taskbar Helper - Settings");
+
+    let mut work_area = RECT::default();
+    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
+    let w = 360;
+    let h = 250;
+    let x = work_area.right - w - 16;
+    let y = work_area.bottom - h - 16;
+
+    let hwnd = CreateWindowExW(
+        WS_EX_TOPMOST,
+        PCWSTR(cls.as_ptr()),
+        PCWSTR(title.as_ptr()),
+        WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, w, h,
+        None, None, h_inst, None,
+    ).unwrap_or_default();
+
+    if hwnd.0.is_null() {
+        return;
+    }
+    SETTINGS_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+
+    let font_name = w_str("Segoe UI");
+    let font = CreateFontW(16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
+    let cfg = load_config();
+
+    let btn_cls = w_str("BUTTON");
+    let edit_cls = w_str("EDIT");
+    let static_cls = w_str("STATIC");
+
+    let mk_ctrl = |c: &[u16], text: &str, style: u32, cx: i32, cy: i32, cw: i32, ch: i32, id: usize| {
+        let t = w_str(text);
+        let child = CreateWindowExW(
+            Default::default(),
+            PCWSTR(c.as_ptr()),
+            PCWSTR(t.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(style),
+            cx, cy, cw, ch,
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::HMENU(id as *mut _),
+            h_inst,
+            None,
+        ).unwrap_or_default();
+        SendMessageW(child, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        child
+    };
+
+    // BS_AUTOCHECKBOX = 0x0003
+    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to switch Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 16, 16, 310, 24, ID_CHK_AUDIO);
+    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 16, 44, 310, 24, ID_CHK_CLOCK);
+    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 16, 72, 310, 24, ID_CHK_CENTER);
+
+    SendMessageW(c1, BM_SETCHECK, WPARAM(if cfg.enable_audio_switcher { 1 } else { 0 }), LPARAM(0));
+    SendMessageW(c2, BM_SETCHECK, WPARAM(if cfg.enable_clock_date { 1 } else { 0 }), LPARAM(0));
+    SendMessageW(c3, BM_SETCHECK, WPARAM(if cfg.enable_center_taskbar { 1 } else { 0 }), LPARAM(0));
+
+    mk_ctrl(&static_cls, "Device 1:", WS_CHILD.0 | WS_VISIBLE.0, 16, 110, 70, 20, 0);
+    mk_ctrl(&edit_cls, &cfg.audio_device_1, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 90, 107, 236, 24, ID_EDIT_DEV1);
+
+    mk_ctrl(&static_cls, "Device 2:", WS_CHILD.0 | WS_VISIBLE.0, 16, 142, 70, 20, 0);
+    mk_ctrl(&edit_cls, &cfg.audio_device_2, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 90, 139, 236, 24, ID_EDIT_DEV2);
+
+    mk_ctrl(&btn_cls, "Save && Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x0001, 16, 178, 150, 30, ID_BTN_SAVE);
+    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0, 176, 178, 150, 30, ID_BTN_EXIT);
+
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    let _ = SetForegroundWindow(hwnd);
+}
+
+unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = w_param.0 & 0xFFFF;
+            if id == ID_BTN_SAVE {
+                let get_chk = |cid: usize| -> bool {
+                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
+                    SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
+                };
+                let get_txt = |cid: usize| -> String {
+                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
+                    let mut buf = [0u16; 128];
+                    let len = GetWindowTextW(h, &mut buf);
+                    String::from_utf16_lossy(&buf[..len as usize]).trim().to_string()
+                };
+
+                let ini = format!(
+                    "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\n\r\n# Tu khoa ten 2 thiet bi am thanh uu tien\r\naudio_device_1={}\r\naudio_device_2={}\r\n",
+                    get_chk(ID_CHK_AUDIO),
+                    get_chk(ID_CHK_CLOCK),
+                    get_chk(ID_CHK_CENTER),
+                    get_txt(ID_EDIT_DEV1),
+                    get_txt(ID_EDIT_DEV2),
+                );
+                let _ = fs::write(config_path(), ini);
+                let _ = DestroyWindow(hwnd);
+
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--restart").spawn();
+                }
+                PostQuitMessage(0);
+            } else if id == ID_BTN_EXIT {
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            SETTINGS_HWND.store(0, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+    }
+}
+
 fn main() {
     unsafe {
+        if std::env::args().any(|a| a == "--restart") {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
         let mutex_name: Vec<u16> = "Local\\TaskbarHelperSingleInstance\0".encode_utf16().collect();
         let _mutex = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -508,6 +657,16 @@ fn main() {
             ..Default::default()
         };
         RegisterClassW(&wc);
+
+        let settings_cls = w_str("TaskbarHelperSettings");
+        let swc = WNDCLASSW {
+            lpfnWndProc: Some(settings_wnd_proc),
+            hInstance: h_instance.into(),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(16 as *mut _),
+            lpszClassName: PCWSTR(settings_cls.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&swc);
 
         if cfg.enable_audio_switcher {
             if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
