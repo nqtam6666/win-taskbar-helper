@@ -5,7 +5,7 @@ use std::fs;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::null;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
@@ -34,42 +34,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect,
-    GetWindowTextW, HWND_BROADCAST, KillTimer, MSG, PostQuitMessage, RegisterClassW,
-    SMTO_ABORTIFHUNG, SPI_GETWORKAREA, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
-    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    HWND_BROADCAST, KillTimer, MSG, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG,
+    SPI_GETWORKAREA, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
     UnhookWindowsHookEx, WH_MOUSE_LL, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_PAINT,
-    WM_RBUTTONDOWN, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
-    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_SYSMENU, WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
 };
 
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static SETTINGS_HWND: AtomicIsize = AtomicIsize::new(0);
+static SUPPRESS_NEXT_RBUTTONUP: AtomicBool = AtomicBool::new(false);
+static ENABLE_AUDIO: AtomicBool = AtomicBool::new(true);
+static ENABLE_CLOCK: AtomicBool = AtomicBool::new(true);
+static ENABLE_CENTER: AtomicBool = AtomicBool::new(true);
 static mut TOAST_TEXT: String = String::new();
-static CONFIG: OnceLock<AppConfig> = OnceLock::new();
-
-#[derive(Clone)]
-struct AppConfig {
-    enable_audio_switcher: bool,
-    enable_clock_date: bool,
-    enable_center_taskbar: bool,
-    audio_device_1: String,
-    audio_device_2: String,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            enable_audio_switcher: true,
-            enable_clock_date: true,
-            enable_center_taskbar: true,
-            audio_device_1: "Realtek".to_string(),
-            audio_device_2: "MCHOSE".to_string(),
-        }
-    }
-}
 
 fn config_path() -> PathBuf {
     std::env::current_exe()
@@ -78,43 +60,48 @@ fn config_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("config.ini"))
 }
 
-fn load_config() -> &'static AppConfig {
-    CONFIG.get_or_init(|| {
-        let path = config_path();
-        let mut cfg = AppConfig::default();
-        if let Ok(content) = fs::read_to_string(&path) {
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-                    continue;
-                }
-                if let Some((k, v)) = line.split_once('=') {
-                    let key = k.trim();
-                    let val = v.trim();
-                    match key {
-                        "enable_audio_switcher" => cfg.enable_audio_switcher = val.eq_ignore_ascii_case("true") || val == "1",
-                        "enable_clock_date" => cfg.enable_clock_date = val.eq_ignore_ascii_case("true") || val == "1",
-                        "enable_center_taskbar" => cfg.enable_center_taskbar = val.eq_ignore_ascii_case("true") || val == "1",
-                        "audio_device_1" if !val.is_empty() => cfg.audio_device_1 = val.to_string(),
-                        "audio_device_2" if !val.is_empty() => cfg.audio_device_2 = val.to_string(),
-                        _ => {}
-                    }
+fn load_config_into_atomics() {
+    let path = config_path();
+    let mut audio = true;
+    let mut clock = true;
+    let mut center = true;
+
+    if let Ok(content) = fs::read_to_string(&path) {
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                let b = val.eq_ignore_ascii_case("true") || val == "1";
+                match key {
+                    "enable_audio_switcher" => audio = b,
+                    "enable_clock_date" => clock = b,
+                    "enable_center_taskbar" => center = b,
+                    _ => {}
                 }
             }
-        } else {
-            let default_ini = "\
-# Bat/tat tung chuc nang (true / false)\r\n\
-enable_audio_switcher=true\r\n\
-enable_clock_date=true\r\n\
-enable_center_taskbar=true\r\n\
-\r\n\
-# Tu khoa ten 2 thiet bi am thanh uu tien\r\n\
-audio_device_1=Realtek\r\n\
-audio_device_2=MCHOSE\r\n";
-            let _ = fs::write(&path, default_ini);
         }
-        cfg
-    })
+    } else {
+        save_config_from_atomics();
+        return;
+    }
+
+    ENABLE_AUDIO.store(audio, Ordering::Relaxed);
+    ENABLE_CLOCK.store(clock, Ordering::Relaxed);
+    ENABLE_CENTER.store(center, Ordering::Relaxed);
+}
+
+fn save_config_from_atomics() {
+    let ini = format!(
+        "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\n",
+        ENABLE_AUDIO.load(Ordering::Relaxed),
+        ENABLE_CLOCK.load(Ordering::Relaxed),
+        ENABLE_CENTER.load(Ordering::Relaxed),
+    );
+    let _ = fs::write(config_path(), ini);
 }
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -223,43 +210,40 @@ fn toggle_preferred_devices() -> Option<String> {
         return None;
     }
     let current_id = get_default_playback_id().unwrap_or_default();
-
-    let cfg = load_config();
-    let d1 = cfg.audio_device_1.to_lowercase();
-    let d2 = cfg.audio_device_2.to_lowercase();
-    let dev1 = devices.iter().find(|d| d.name.to_lowercase().contains(&d1));
-    let dev2 = devices.iter().find(|d| d.name.to_lowercase().contains(&d2));
-
-    let (first, second) = match (dev1, dev2) {
-        (Some(r), Some(m)) => (r, m),
-        _ => (&devices[0], &devices[1]),
-    };
-
-    let target = if current_id == first.id { second } else { first };
-    set_default_playback_device(&target.id);
-    Some(target.name.clone())
+    let idx = devices.iter().position(|d| d.id == current_id).unwrap_or(0);
+    let next = &devices[(idx + 1) % devices.len()];
+    set_default_playback_device(&next.id);
+    Some(next.name.clone())
 }
 
 unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let msg = w_param.0 as u32;
-    if n_code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
-        let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-        if ctrl_down {
-            let info = *(l_param.0 as *const MSLLHOOKSTRUCT);
-            let hwnd = WindowFromPoint(info.pt);
-            if !hwnd.0.is_null() {
-                let mut buf = [0u16; 64];
-                let len = GetClassNameW(hwnd, &mut buf);
-                let class_name = String::from_utf16_lossy(&buf[..len as usize]);
-                if class_name == "TrayClockWClass" {
-                    if msg == WM_LBUTTONDOWN {
-                        if let Some(name) = toggle_preferred_devices() {
-                            show_toast(&name);
+    if n_code >= 0 {
+        if msg == WM_RBUTTONUP && SUPPRESS_NEXT_RBUTTONUP.swap(false, Ordering::Relaxed) {
+            return LRESULT(1);
+        }
+        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN {
+            let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            if ctrl_down {
+                let info = *(l_param.0 as *const MSLLHOOKSTRUCT);
+                let hwnd = WindowFromPoint(info.pt);
+                if !hwnd.0.is_null() {
+                    let mut buf = [0u16; 64];
+                    let len = GetClassNameW(hwnd, &mut buf);
+                    let class_name = String::from_utf16_lossy(&buf[..len as usize]);
+                    if class_name == "TrayClockWClass" {
+                        if msg == WM_LBUTTONDOWN {
+                            if ENABLE_AUDIO.load(Ordering::Relaxed) {
+                                if let Some(name) = toggle_preferred_devices() {
+                                    show_toast(&name);
+                                }
+                            }
+                        } else {
+                            SUPPRESS_NEXT_RBUTTONUP.store(true, Ordering::Relaxed);
+                            show_settings_window();
                         }
-                    } else {
-                        show_settings_window();
+                        return LRESULT(1);
                     }
-                    return LRESULT(1);
                 }
             }
         }
@@ -367,6 +351,10 @@ fn format_current_date() -> String {
 
 fn update_clock_date_format(date_str: &str) {
     let val = format!("hh:mm:ss tt ' | {}'", date_str);
+    set_time_format_raw(&val);
+}
+
+fn set_time_format_raw(val: &str) {
     let subkey: Vec<u16> = "Control Panel\\International\0".encode_utf16().collect();
     let name: Vec<u16> = "sTimeFormat\0".encode_utf16().collect();
     let data: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
@@ -409,11 +397,28 @@ fn start_center_taskbar() {
         let mut last_list_hwnd: isize = 0;
 
         loop {
-            if let Ok(shell_tray) = FindWindowW(PCWSTR("Shell_TrayWnd\0".encode_utf16().collect::<Vec<u16>>().as_ptr()), PCWSTR(null())) {
-                if let (Ok(rebar), true) = (FindWindowExW(shell_tray, None, PCWSTR("ReBarWindow32\0".encode_utf16().collect::<Vec<u16>>().as_ptr()), PCWSTR(null())), !shell_tray.0.is_null()) {
-                    if let Ok(task_sw) = FindWindowExW(rebar, None, PCWSTR("MSTaskSwWClass\0".encode_utf16().collect::<Vec<u16>>().as_ptr()), PCWSTR(null())) {
-                        if let Ok(task_list) = FindWindowExW(task_sw, None, PCWSTR("MSTaskListWClass\0".encode_utf16().collect::<Vec<u16>>().as_ptr()), PCWSTR(null())) {
+            if let Ok(shell_tray) = FindWindowW(PCWSTR(w_str("Shell_TrayWnd").as_ptr()), PCWSTR(null())) {
+                if let (Ok(rebar), true) = (FindWindowExW(shell_tray, None, PCWSTR(w_str("ReBarWindow32").as_ptr()), PCWSTR(null())), !shell_tray.0.is_null()) {
+                    if let Ok(task_sw) = FindWindowExW(rebar, None, PCWSTR(w_str("MSTaskSwWClass").as_ptr()), PCWSTR(null())) {
+                        if let Ok(task_list) = FindWindowExW(task_sw, None, PCWSTR(w_str("MSTaskListWClass").as_ptr()), PCWSTR(null())) {
                             if !task_list.0.is_null() {
+                                if !ENABLE_CENTER.load(Ordering::Relaxed) {
+                                    if last_offset != 0 {
+                                        let _ = SetWindowPos(
+                                            task_list,
+                                            None,
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                                        );
+                                        last_offset = 0;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(250));
+                                    continue;
+                                }
+
                                 if task_list.0 as isize != last_list_hwnd {
                                     last_list_hwnd = task_list.0 as isize;
                                     last_offset = i32::MIN;
@@ -479,13 +484,22 @@ fn start_center_taskbar() {
 fn start_clock_date_sync() {
     std::thread::spawn(|| {
         let mut last_date = String::new();
+        let mut was_enabled = false;
         loop {
-            let today = format_current_date();
-            if today != last_date {
-                update_clock_date_format(&today);
-                last_date = today;
+            let enabled = ENABLE_CLOCK.load(Ordering::Relaxed);
+            if enabled {
+                let today = format_current_date();
+                if today != last_date || !was_enabled {
+                    update_clock_date_format(&today);
+                    last_date = today;
+                }
+                was_enabled = true;
+            } else if was_enabled {
+                set_time_format_raw("hh:mm:ss tt");
+                last_date.clear();
+                was_enabled = false;
             }
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });
 }
@@ -493,9 +507,7 @@ fn start_clock_date_sync() {
 const ID_CHK_AUDIO: usize = 101;
 const ID_CHK_CLOCK: usize = 102;
 const ID_CHK_CENTER: usize = 103;
-const ID_EDIT_DEV1: usize = 104;
-const ID_EDIT_DEV2: usize = 105;
-const ID_BTN_SAVE: usize = 106;
+const ID_BTN_CLOSE: usize = 106;
 const ID_BTN_EXIT: usize = 107;
 
 unsafe fn w_str(s: &str) -> Vec<u16> {
@@ -513,14 +525,14 @@ unsafe fn show_settings_window() {
 
     let h_inst = GetModuleHandleW(None).unwrap_or_default();
     let cls = w_str("TaskbarHelperSettings");
-    let title = w_str("Taskbar Helper - Settings");
+    let title = w_str("Taskbar Helper");
 
     let mut work_area = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
-    let w = 360;
-    let h = 250;
-    let x = work_area.right - w - 16;
-    let y = work_area.bottom - h - 16;
+    let w = 380;
+    let h = 210;
+    let x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
+    let y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
 
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST,
@@ -537,12 +549,8 @@ unsafe fn show_settings_window() {
     SETTINGS_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
 
     let font_name = w_str("Segoe UI");
-    let font = CreateFontW(16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
-    let cfg = load_config();
-
+    let font = CreateFontW(17, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
     let btn_cls = w_str("BUTTON");
-    let edit_cls = w_str("EDIT");
-    let static_cls = w_str("STATIC");
 
     let mk_ctrl = |c: &[u16], text: &str, style: u32, cx: i32, cy: i32, cw: i32, ch: i32, id: usize| {
         let t = w_str(text);
@@ -561,23 +569,16 @@ unsafe fn show_settings_window() {
         child
     };
 
-    // BS_AUTOCHECKBOX = 0x0003
-    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to switch Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 16, 16, 310, 24, ID_CHK_AUDIO);
-    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 16, 44, 310, 24, ID_CHK_CLOCK);
-    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 16, 72, 310, 24, ID_CHK_CENTER);
+    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 20, 320, 26, ID_CHK_AUDIO);
+    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 52, 320, 26, ID_CHK_CLOCK);
+    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 84, 320, 26, ID_CHK_CENTER);
 
-    SendMessageW(c1, BM_SETCHECK, WPARAM(if cfg.enable_audio_switcher { 1 } else { 0 }), LPARAM(0));
-    SendMessageW(c2, BM_SETCHECK, WPARAM(if cfg.enable_clock_date { 1 } else { 0 }), LPARAM(0));
-    SendMessageW(c3, BM_SETCHECK, WPARAM(if cfg.enable_center_taskbar { 1 } else { 0 }), LPARAM(0));
+    SendMessageW(c1, BM_SETCHECK, WPARAM(if ENABLE_AUDIO.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
+    SendMessageW(c2, BM_SETCHECK, WPARAM(if ENABLE_CLOCK.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
+    SendMessageW(c3, BM_SETCHECK, WPARAM(if ENABLE_CENTER.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
 
-    mk_ctrl(&static_cls, "Device 1:", WS_CHILD.0 | WS_VISIBLE.0, 16, 110, 70, 20, 0);
-    mk_ctrl(&edit_cls, &cfg.audio_device_1, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 90, 107, 236, 24, ID_EDIT_DEV1);
-
-    mk_ctrl(&static_cls, "Device 2:", WS_CHILD.0 | WS_VISIBLE.0, 16, 142, 70, 20, 0);
-    mk_ctrl(&edit_cls, &cfg.audio_device_2, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 90, 139, 236, 24, ID_EDIT_DEV2);
-
-    mk_ctrl(&btn_cls, "Save && Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x0001, 16, 178, 150, 30, ID_BTN_SAVE);
-    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0, 176, 178, 150, 30, ID_BTN_EXIT);
+    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x0001, 24, 128, 155, 32, ID_BTN_CLOSE);
+    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0, 190, 128, 155, 32, ID_BTN_EXIT);
 
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -587,36 +588,31 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
     match msg {
         WM_COMMAND => {
             let id = w_param.0 & 0xFFFF;
-            if id == ID_BTN_SAVE {
-                let get_chk = |cid: usize| -> bool {
-                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
-                    SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
-                };
-                let get_txt = |cid: usize| -> String {
-                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
-                    let mut buf = [0u16; 128];
-                    let len = GetWindowTextW(h, &mut buf);
-                    String::from_utf16_lossy(&buf[..len as usize]).trim().to_string()
-                };
-
-                let ini = format!(
-                    "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\n\r\n# Tu khoa ten 2 thiet bi am thanh uu tien\r\naudio_device_1={}\r\naudio_device_2={}\r\n",
-                    get_chk(ID_CHK_AUDIO),
-                    get_chk(ID_CHK_CLOCK),
-                    get_chk(ID_CHK_CENTER),
-                    get_txt(ID_EDIT_DEV1),
-                    get_txt(ID_EDIT_DEV2),
-                );
-                let _ = fs::write(config_path(), ini);
-                let _ = DestroyWindow(hwnd);
-
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).arg("--restart").spawn();
+            let get_chk = |cid: usize| -> bool {
+                let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
+                SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
+            };
+            match id {
+                ID_CHK_AUDIO => {
+                    ENABLE_AUDIO.store(get_chk(ID_CHK_AUDIO), Ordering::Relaxed);
+                    save_config_from_atomics();
                 }
-                PostQuitMessage(0);
-            } else if id == ID_BTN_EXIT {
-                let _ = DestroyWindow(hwnd);
-                PostQuitMessage(0);
+                ID_CHK_CLOCK => {
+                    ENABLE_CLOCK.store(get_chk(ID_CHK_CLOCK), Ordering::Relaxed);
+                    save_config_from_atomics();
+                }
+                ID_CHK_CENTER => {
+                    ENABLE_CENTER.store(get_chk(ID_CHK_CENTER), Ordering::Relaxed);
+                    save_config_from_atomics();
+                }
+                ID_BTN_CLOSE => {
+                    let _ = DestroyWindow(hwnd);
+                }
+                ID_BTN_EXIT => {
+                    let _ = DestroyWindow(hwnd);
+                    PostQuitMessage(0);
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -639,13 +635,9 @@ fn main() {
             return;
         }
 
-        let cfg = load_config();
-        if cfg.enable_clock_date {
-            start_clock_date_sync();
-        }
-        if cfg.enable_center_taskbar {
-            start_center_taskbar();
-        }
+        load_config_into_atomics();
+        start_clock_date_sync();
+        start_center_taskbar();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
         let h_instance = GetModuleHandleW(None).unwrap_or_default();
@@ -668,10 +660,8 @@ fn main() {
         };
         RegisterClassW(&swc);
 
-        if cfg.enable_audio_switcher {
-            if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
-                HOOK_HANDLE.store(hook.0 as isize, Ordering::Relaxed);
-            }
+        if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
+            HOOK_HANDLE.store(hook.0 as isize, Ordering::Relaxed);
         }
 
         let mut msg = MSG::default();
