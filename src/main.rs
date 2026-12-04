@@ -255,9 +255,14 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
                     if class_name == "TrayClockWClass" {
                         if msg == WM_LBUTTONDOWN {
                             if ENABLE_AUDIO.load(Ordering::Relaxed) {
-                                if let Some(name) = toggle_preferred_devices() {
-                                    show_toast(&name);
-                                }
+                                std::thread::spawn(|| {
+                                    unsafe {
+                                        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                                        if let Some(name) = toggle_preferred_devices() {
+                                            show_toast(&name);
+                                        }
+                                    }
+                                });
                             }
                         } else {
                             SUPPRESS_NEXT_RBUTTONUP.store(true, Ordering::Relaxed);
