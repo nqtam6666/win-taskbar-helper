@@ -584,6 +584,35 @@ unsafe fn show_settings_window() {
     let _ = SetForegroundWindow(hwnd);
 }
 
+fn restore_defaults_on_exit() {
+    if ENABLE_CLOCK.load(Ordering::Relaxed) {
+        set_time_format_raw("hh:mm:ss tt");
+    }
+    if ENABLE_CENTER.load(Ordering::Relaxed) {
+        unsafe {
+            if let Ok(shell_tray) = FindWindowW(PCWSTR(w_str("Shell_TrayWnd").as_ptr()), PCWSTR(null())) {
+                if let Ok(rebar) = FindWindowExW(shell_tray, None, PCWSTR(w_str("ReBarWindow32").as_ptr()), PCWSTR(null())) {
+                    if let Ok(task_sw) = FindWindowExW(rebar, None, PCWSTR(w_str("MSTaskSwWClass").as_ptr()), PCWSTR(null())) {
+                        if let Ok(task_list) = FindWindowExW(task_sw, None, PCWSTR(w_str("MSTaskListWClass").as_ptr()), PCWSTR(null())) {
+                            if !task_list.0.is_null() {
+                                let _ = SetWindowPos(
+                                    task_list,
+                                    None,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND => {
@@ -609,6 +638,7 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                     let _ = DestroyWindow(hwnd);
                 }
                 ID_BTN_EXIT => {
+                    restore_defaults_on_exit();
                     let _ = DestroyWindow(hwnd);
                     PostQuitMessage(0);
                 }
