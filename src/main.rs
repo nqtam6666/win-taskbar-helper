@@ -6,14 +6,16 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HBRUSH, HFONT,
-    SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+    TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, ERole, IMMDeviceCollection, IMMDeviceEnumerator,
@@ -34,14 +36,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect,
-    HWND_BROADCAST, KillTimer, MSG, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG,
-    SPI_GETWORKAREA, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetTimer,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UnhookWindowsHookEx, WH_MOUSE_LL, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_SYSMENU, WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
+    GetWindowTextW, HWND_BROADCAST, KillTimer, MSG, PostQuitMessage, RegisterClassW,
+    SMTO_ABORTIFHUNG, SPI_GETWORKAREA, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
+    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    UnhookWindowsHookEx, WH_MOUSE_LL, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
 };
 
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
@@ -51,7 +53,13 @@ static SUPPRESS_NEXT_RBUTTONUP: AtomicBool = AtomicBool::new(false);
 static ENABLE_AUDIO: AtomicBool = AtomicBool::new(true);
 static ENABLE_CLOCK: AtomicBool = AtomicBool::new(true);
 static ENABLE_CENTER: AtomicBool = AtomicBool::new(true);
+static CLOCK_FORMAT: OnceLock<Mutex<String>> = OnceLock::new();
+static FORCE_CLOCK_REFRESH: AtomicBool = AtomicBool::new(false);
 static mut TOAST_TEXT: String = String::new();
+
+fn clock_format_lock() -> &'static Mutex<String> {
+    CLOCK_FORMAT.get_or_init(|| Mutex::new("hh:mm:ss tt | ddd, MMM dd yyyy".to_string()))
+}
 
 fn config_path() -> PathBuf {
     std::env::current_exe()
@@ -80,6 +88,11 @@ fn load_config_into_atomics() {
                     "enable_audio_switcher" => audio = b,
                     "enable_clock_date" => clock = b,
                     "enable_center_taskbar" => center = b,
+                    "clock_format" if !val.is_empty() => {
+                        if let Ok(mut f) = clock_format_lock().lock() {
+                            *f = val.to_string();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -95,11 +108,13 @@ fn load_config_into_atomics() {
 }
 
 fn save_config_from_atomics() {
+    let fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
     let ini = format!(
-        "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\n",
+        "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\nclock_format={}\r\n",
         ENABLE_AUDIO.load(Ordering::Relaxed),
         ENABLE_CLOCK.load(Ordering::Relaxed),
         ENABLE_CENTER.load(Ordering::Relaxed),
+        fmt,
     );
     let _ = fs::write(config_path(), ini);
 }
@@ -335,7 +350,7 @@ unsafe extern "system" fn toast_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, 
     }
 }
 
-fn format_current_date() -> String {
+fn build_windows_time_format(user_fmt: &str) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -345,7 +360,26 @@ fn format_current_date() -> String {
         let st = GetLocalTime();
         let dow = DAYS.get(st.wDayOfWeek as usize).copied().unwrap_or("Day");
         let mon = MONTHS.get((st.wMonth as usize).saturating_sub(1)).copied().unwrap_or("Mon");
-        format!("{}, {} {:02} {}", dow, mon, st.wDay, st.wYear)
+        let dd = format!("{:02}", st.wDay);
+        let mm = format!("{:02}", st.wMonth);
+        let yyyy = format!("{:04}", st.wYear);
+
+        if let Some((time_part, date_part)) = user_fmt.split_once('|') {
+            let rendered_date = date_part
+                .replace("ddd", dow)
+                .replace("MMM", mon)
+                .replace("dd", &dd)
+                .replace("MM", &mm)
+                .replace("yyyy", &yyyy);
+            format!("{} '|{}'", time_part.trim(), rendered_date)
+        } else {
+            user_fmt
+                .replace("ddd", &format!("'{}'", dow))
+                .replace("MMM", &format!("'{}'", mon))
+                .replace("dd", &format!("'{}'", dd))
+                .replace("MM", &format!("'{}'", mm))
+                .replace("yyyy", &format!("'{}'", yyyy))
+        }
     }
 }
 
@@ -483,20 +517,22 @@ fn start_center_taskbar() {
 
 fn start_clock_date_sync() {
     std::thread::spawn(|| {
-        let mut last_date = String::new();
+        let mut last_rendered = String::new();
         let mut was_enabled = false;
         loop {
             let enabled = ENABLE_CLOCK.load(Ordering::Relaxed);
             if enabled {
-                let today = format_current_date();
-                if today != last_date || !was_enabled {
-                    update_clock_date_format(&today);
-                    last_date = today;
+                let user_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
+                let rendered = build_windows_time_format(&user_fmt);
+                let force = FORCE_CLOCK_REFRESH.swap(false, Ordering::Relaxed);
+                if rendered != last_rendered || !was_enabled || force {
+                    set_time_format_raw(&rendered);
+                    last_rendered = rendered;
                 }
                 was_enabled = true;
             } else if was_enabled {
                 set_time_format_raw("hh:mm:ss tt");
-                last_date.clear();
+                last_rendered.clear();
                 was_enabled = false;
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -507,6 +543,8 @@ fn start_clock_date_sync() {
 const ID_CHK_AUDIO: usize = 101;
 const ID_CHK_CLOCK: usize = 102;
 const ID_CHK_CENTER: usize = 103;
+const ID_EDIT_FMT: usize = 104;
+const ID_BTN_APPLY_FMT: usize = 105;
 const ID_BTN_CLOSE: usize = 106;
 const ID_BTN_EXIT: usize = 107;
 
@@ -529,8 +567,8 @@ unsafe fn show_settings_window() {
 
     let mut work_area = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
-    let w = 380;
-    let h = 210;
+    let w = 420;
+    let h = 265;
     let x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
     let y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
 
@@ -548,9 +586,19 @@ unsafe fn show_settings_window() {
     }
     SETTINGS_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
 
+    let dark: i32 = 1;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &dark as *const _ as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+
     let font_name = w_str("Segoe UI");
     let font = CreateFontW(17, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
     let btn_cls = w_str("BUTTON");
+    let edit_cls = w_str("EDIT");
+    let static_cls = w_str("STATIC");
 
     let mk_ctrl = |c: &[u16], text: &str, style: u32, cx: i32, cy: i32, cw: i32, ch: i32, id: usize| {
         let t = w_str(text);
@@ -569,16 +617,21 @@ unsafe fn show_settings_window() {
         child
     };
 
-    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 20, 320, 26, ID_CHK_AUDIO);
-    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 52, 320, 26, ID_CHK_CLOCK);
-    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 84, 320, 26, ID_CHK_CENTER);
+    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 18, 360, 26, ID_CHK_AUDIO);
+    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 50, 360, 26, ID_CHK_CLOCK);
+    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 82, 360, 26, ID_CHK_CENTER);
 
     SendMessageW(c1, BM_SETCHECK, WPARAM(if ENABLE_AUDIO.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
     SendMessageW(c2, BM_SETCHECK, WPARAM(if ENABLE_CLOCK.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
     SendMessageW(c3, BM_SETCHECK, WPARAM(if ENABLE_CENTER.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
 
-    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x0001, 24, 128, 155, 32, ID_BTN_CLOSE);
-    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0, 190, 128, 155, 32, ID_BTN_EXIT);
+    let cur_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
+    mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 122, 95, 22, 0);
+    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 118, 190, 26, ID_EDIT_FMT);
+    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x0001, 320, 118, 64, 26, ID_BTN_APPLY_FMT);
+
+    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0, 24, 172, 172, 34, ID_BTN_CLOSE);
+    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0, 212, 172, 172, 34, ID_BTN_EXIT);
 
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -615,6 +668,26 @@ fn restore_defaults_on_exit() {
 
 unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     match msg {
+        WM_CTLCOLORSTATIC => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
+            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00F3F3F3));
+            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(0x001E1E1E));
+            static mut DARK_BRUSH: isize = 0;
+            if DARK_BRUSH == 0 {
+                DARK_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E)).0 as isize;
+            }
+            LRESULT(DARK_BRUSH)
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
+            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(0x002D2D30));
+            static mut EDIT_BRUSH: isize = 0;
+            if EDIT_BRUSH == 0 {
+                EDIT_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x002D2D30)).0 as isize;
+            }
+            LRESULT(EDIT_BRUSH)
+        }
         WM_COMMAND => {
             let id = w_param.0 & 0xFFFF;
             let get_chk = |cid: usize| -> bool {
@@ -633,6 +706,19 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                 ID_CHK_CENTER => {
                     ENABLE_CENTER.store(get_chk(ID_CHK_CENTER), Ordering::Relaxed);
                     save_config_from_atomics();
+                }
+                ID_BTN_APPLY_FMT => {
+                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_EDIT_FMT as i32).unwrap_or_default();
+                    let mut buf = [0u16; 128];
+                    let len = GetWindowTextW(h, &mut buf);
+                    let fmt = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
+                    if !fmt.is_empty() {
+                        if let Ok(mut g) = clock_format_lock().lock() {
+                            *g = fmt;
+                        }
+                        FORCE_CLOCK_REFRESH.store(true, Ordering::Relaxed);
+                        save_config_from_atomics();
+                    }
                 }
                 ID_BTN_CLOSE => {
                     let _ = DestroyWindow(hwnd);
@@ -684,7 +770,7 @@ fn main() {
         let swc = WNDCLASSW {
             lpfnWndProc: Some(settings_wnd_proc),
             hInstance: h_instance.into(),
-            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(16 as *mut _),
+            hbrBackground: CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E)),
             lpszClassName: PCWSTR(settings_cls.as_ptr()),
             ..Default::default()
         };
