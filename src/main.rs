@@ -262,7 +262,9 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
                             }
                         } else {
                             SUPPRESS_NEXT_RBUTTONUP.store(true, Ordering::Relaxed);
-                            show_settings_window();
+                            if let Ok(exe) = std::env::current_exe() {
+                                let _ = std::process::Command::new(exe).arg("--settings").spawn();
+                            }
                         }
                         return LRESULT(1);
                     }
@@ -893,9 +895,152 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
     }
 }
 
+fn start_config_watcher() {
+    std::thread::spawn(|| {
+        let mut last_mtime = None;
+        loop {
+            if let Ok(meta) = fs::metadata(config_path()) {
+                if let Ok(mtime) = meta.modified() {
+                    if last_mtime != Some(mtime) {
+                        last_mtime = Some(mtime);
+                        load_config_into_atomics();
+                        FORCE_CLOCK_REFRESH.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+}
+
+fn load_meo_icon() -> Option<eframe::egui::IconData> {
+    let bytes = include_bytes!("../meo.ico");
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some(eframe::egui::IconData {
+        rgba: img.into_raw(),
+        width: w,
+        height: h,
+    })
+}
+
+struct SettingsApp {
+    audio: bool,
+    clock: bool,
+    center: bool,
+    startup: bool,
+    dark: bool,
+    format: String,
+}
+
+impl SettingsApp {
+    fn new() -> Self {
+        load_config_into_atomics();
+        Self {
+            audio: ENABLE_AUDIO.load(Ordering::Relaxed),
+            clock: ENABLE_CLOCK.load(Ordering::Relaxed),
+            center: ENABLE_CENTER.load(Ordering::Relaxed),
+            startup: is_startup_enabled(),
+            dark: DARK_MODE.load(Ordering::Relaxed),
+            format: clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string()),
+        }
+    }
+
+    fn save_cfg(&self) {
+        ENABLE_AUDIO.store(self.audio, Ordering::Relaxed);
+        ENABLE_CLOCK.store(self.clock, Ordering::Relaxed);
+        ENABLE_CENTER.store(self.center, Ordering::Relaxed);
+        DARK_MODE.store(self.dark, Ordering::Relaxed);
+        if let Ok(mut g) = clock_format_lock().lock() {
+            *g = self.format.clone();
+        }
+        save_config_from_atomics();
+    }
+}
+
+impl eframe::App for SettingsApp {
+    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+        ctx.set_visuals(if self.dark {
+            eframe::egui::Visuals::dark()
+        } else {
+            eframe::egui::Visuals::light()
+        });
+
+        eframe::egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.heading("Taskbar Helper");
+            ui.add_space(8.0);
+
+            let mut changed = false;
+            changed |= ui.checkbox(&mut self.audio, "Ctrl + Click clock to cycle Audio Output").changed();
+            changed |= ui.checkbox(&mut self.clock, "Show Date + Time on 1 line (Small Taskbar)").changed();
+            changed |= ui.checkbox(&mut self.center, "Auto-center Taskbar icons").changed();
+            if ui.checkbox(&mut self.startup, "Run at Windows Startup").changed() {
+                set_startup_enabled(self.startup);
+            }
+            changed |= ui.checkbox(&mut self.dark, "Dark Mode UI").changed();
+
+            if changed {
+                self.save_cfg();
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label("Clock Format:");
+                ui.add(eframe::egui::TextEdit::singleline(&mut self.format).desired_width(220.0));
+                if ui.button("Apply").clicked() {
+                    self.save_cfg();
+                }
+            });
+
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if ui.add_sized([180.0, 32.0], eframe::egui::Button::new("Hide")).clicked() {
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                }
+                let exit_btn = eframe::egui::Button::new(
+                    eframe::egui::RichText::new("Exit App").color(eframe::egui::Color32::WHITE),
+                )
+                .fill(eframe::egui::Color32::from_rgb(196, 43, 28));
+                if ui.add_sized([180.0, 32.0], exit_btn).clicked() {
+                    restore_defaults_on_exit();
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/IM", "taskbar_helper.exe"])
+                        .spawn();
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                }
+            });
+        });
+    }
+}
+
+fn run_settings_ui() {
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size([420.0, 270.0])
+        .with_resizable(false)
+        .with_always_on_top();
+    if let Some(icon) = load_meo_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        centered: true,
+        ..Default::default()
+    };
+    let _ = eframe::run_native(
+        "Taskbar Helper",
+        options,
+        Box::new(|_cc| Ok(Box::new(SettingsApp::new()))),
+    );
+}
+
 fn main() {
     unsafe {
         let _ = SetProcessDPIAware();
+        if std::env::args().any(|a| a == "--settings") {
+            run_settings_ui();
+            return;
+        }
         if std::env::args().any(|a| a == "--restart") {
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
@@ -906,6 +1051,7 @@ fn main() {
         }
 
         load_config_into_atomics();
+        start_config_watcher();
         start_clock_date_sync();
         start_center_taskbar();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
