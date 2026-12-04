@@ -968,7 +968,16 @@ impl eframe::App for SettingsApp {
 
         eframe::egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(6.0);
-            ui.heading("Taskbar Helper");
+            ui.horizontal(|ui| {
+                ui.heading("Taskbar Helper");
+                ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
+                    let theme_icon = if self.dark { "☀" } else { "🌙" };
+                    if ui.button(theme_icon).clicked() {
+                        self.dark = !self.dark;
+                        self.save_cfg();
+                    }
+                });
+            });
             ui.add_space(8.0);
 
             let mut changed = false;
@@ -978,7 +987,6 @@ impl eframe::App for SettingsApp {
             if ui.checkbox(&mut self.startup, "Run at Windows Startup").changed() {
                 set_startup_enabled(self.startup);
             }
-            changed |= ui.checkbox(&mut self.dark, "Dark Mode UI").changed();
 
             if changed {
                 self.save_cfg();
