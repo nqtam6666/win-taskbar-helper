@@ -26,7 +26,10 @@ use windows::Win32::System::Com::{
     STGM_READ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegOpenKeyExW, RegSetValueExW};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{
@@ -548,6 +551,42 @@ const ID_EDIT_FMT: usize = 104;
 const ID_BTN_APPLY_FMT: usize = 105;
 const ID_BTN_CLOSE: usize = 106;
 const ID_BTN_EXIT: usize = 107;
+const ID_CHK_STARTUP: usize = 108;
+
+fn is_startup_enabled() -> bool {
+    let subkey = unsafe { w_str("Software\\Microsoft\\Windows\\CurrentVersion\\Run") };
+    let name = unsafe { w_str("TaskbarHelper") };
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_QUERY_VALUE, &mut hkey).is_ok() {
+            let exists = RegQueryValueExW(hkey, PCWSTR(name.as_ptr()), None, None, None, None).is_ok();
+            let _ = RegCloseKey(hkey);
+            return exists;
+        }
+    }
+    false
+}
+
+fn set_startup_enabled(enable: bool) {
+    let subkey = unsafe { w_str("Software\\Microsoft\\Windows\\CurrentVersion\\Run") };
+    let name = unsafe { w_str("TaskbarHelper") };
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_SET_VALUE, &mut hkey).is_ok() {
+            if enable {
+                if let Ok(exe) = std::env::current_exe() {
+                    let val = format!("\"{}\"", exe.display());
+                    let data = w_str(&val);
+                    let bytes = std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2);
+                    let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
+                }
+            } else {
+                let _ = RegDeleteValueW(hkey, PCWSTR(name.as_ptr()));
+            }
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
 
 unsafe fn w_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -569,7 +608,7 @@ unsafe fn show_settings_window() {
     let mut work_area = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
     let w = 460;
-    let h = 265;
+    let h = 300;
     let x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
     let y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
 
@@ -622,14 +661,15 @@ unsafe fn show_settings_window() {
     mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 18, 400, 28, ID_CHK_AUDIO);
     mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 52, 400, 28, ID_CHK_CLOCK);
     mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 86, 400, 28, ID_CHK_CENTER);
+    mk_ctrl(&btn_cls, "Run at Windows Startup", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 120, 400, 28, ID_CHK_STARTUP);
 
     let cur_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
-    mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 122, 95, 22, 0);
-    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 118, 232, 26, ID_EDIT_FMT);
-    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 362, 118, 66, 26, ID_BTN_APPLY_FMT);
+    mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 160, 95, 22, 0);
+    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 156, 232, 26, ID_EDIT_FMT);
+    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 362, 156, 66, 26, ID_BTN_APPLY_FMT);
 
-    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 172, 194, 34, ID_BTN_CLOSE);
-    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 234, 172, 194, 34, ID_BTN_EXIT);
+    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 206, 194, 34, ID_BTN_CLOSE);
+    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 234, 206, 194, 34, ID_BTN_EXIT);
 
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -679,11 +719,12 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
             let len = GetWindowTextW(dis.hwndItem, &mut buf);
             SetBkMode(dis.hDC, TRANSPARENT);
 
-            if id == ID_CHK_AUDIO || id == ID_CHK_CLOCK || id == ID_CHK_CENTER {
+            if id == ID_CHK_AUDIO || id == ID_CHK_CLOCK || id == ID_CHK_CENTER || id == ID_CHK_STARTUP {
                 let checked = match id {
                     ID_CHK_AUDIO => ENABLE_AUDIO.load(Ordering::Relaxed),
                     ID_CHK_CLOCK => ENABLE_CLOCK.load(Ordering::Relaxed),
-                    _ => ENABLE_CENTER.load(Ordering::Relaxed),
+                    ID_CHK_CENTER => ENABLE_CENTER.load(Ordering::Relaxed),
+                    _ => is_startup_enabled(),
                 };
 
                 let pill_y = dis.rcItem.top + 4;
@@ -770,6 +811,11 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                 ID_CHK_AUDIO => toggle_chk(ID_CHK_AUDIO, &ENABLE_AUDIO),
                 ID_CHK_CLOCK => toggle_chk(ID_CHK_CLOCK, &ENABLE_CLOCK),
                 ID_CHK_CENTER => toggle_chk(ID_CHK_CENTER, &ENABLE_CENTER),
+                ID_CHK_STARTUP => {
+                    set_startup_enabled(!is_startup_enabled());
+                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_CHK_STARTUP as i32).unwrap_or_default();
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
+                }
                 ID_BTN_APPLY_FMT => {
                     let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_EDIT_FMT as i32).unwrap_or_default();
                     let mut buf = [0u16; 128];
