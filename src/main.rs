@@ -13,9 +13,9 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HBRUSH, HFONT,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    TRANSPARENT,
+    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HBRUSH, HFONT,
+    LineTo, MoveToEx, PS_SOLID, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, ERole, IMMDeviceCollection, IMMDeviceEnumerator,
@@ -618,13 +618,10 @@ unsafe fn show_settings_window() {
         child
     };
 
-    let c1 = mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 18, 400, 26, ID_CHK_AUDIO);
-    let c2 = mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 50, 400, 26, ID_CHK_CLOCK);
-    let c3 = mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x0003, 24, 82, 400, 26, ID_CHK_CENTER);
-
-    SendMessageW(c1, BM_SETCHECK, WPARAM(if ENABLE_AUDIO.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
-    SendMessageW(c2, BM_SETCHECK, WPARAM(if ENABLE_CLOCK.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
-    SendMessageW(c3, BM_SETCHECK, WPARAM(if ENABLE_CENTER.load(Ordering::Relaxed) { 1 } else { 0 }), LPARAM(0));
+    // BS_OWNERDRAW = 0x000B
+    mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 18, 400, 28, ID_CHK_AUDIO);
+    mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 52, 400, 28, ID_CHK_CLOCK);
+    mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 86, 400, 28, ID_CHK_CENTER);
 
     let cur_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
     mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 122, 95, 22, 0);
@@ -673,21 +670,71 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
             let dis = &*(l_param.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT);
             let id = dis.CtlID as usize;
             let pressed = (dis.itemState.0 & 0x0001) != 0;
-            let bg_color = match id {
-                ID_BTN_APPLY_FMT => if pressed { 0x00B26200 } else { 0x00D47800 }, // #0078D4
-                ID_BTN_EXIT => if pressed { 0x0016209E } else { 0x001C2BC4 },      // #C42B1C
-                _ => if pressed { 0x00454545 } else { 0x00373333 },                // #333337
-            };
-            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg_color));
-            FillRect(dis.hDC, &dis.rcItem, brush);
-            let _ = DeleteObject(brush);
 
-            let mut buf = [0u16; 64];
+            let bg_win = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E));
+            FillRect(dis.hDC, &dis.rcItem, bg_win);
+            let _ = DeleteObject(bg_win);
+
+            let mut buf = [0u16; 96];
             let len = GetWindowTextW(dis.hwndItem, &mut buf);
             SetBkMode(dis.hDC, TRANSPARENT);
-            SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-            let mut r = dis.rcItem;
-            DrawTextW(dis.hDC, &mut buf[..len as usize], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            if id == ID_CHK_AUDIO || id == ID_CHK_CLOCK || id == ID_CHK_CENTER {
+                let checked = match id {
+                    ID_CHK_AUDIO => ENABLE_AUDIO.load(Ordering::Relaxed),
+                    ID_CHK_CLOCK => ENABLE_CLOCK.load(Ordering::Relaxed),
+                    _ => ENABLE_CENTER.load(Ordering::Relaxed),
+                };
+
+                let pill_y = dis.rcItem.top + 4;
+                let pill_rect = RECT { left: 2, top: pill_y, right: 38, bottom: pill_y + 20 };
+                let pill_color = if checked { 0x00D47800 } else { 0x003E3E42 };
+                let border_color = if checked { 0x00D47800 } else { 0x00686868 };
+
+                let p_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(pill_color));
+                let p_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(border_color));
+                let old_b = SelectObject(dis.hDC, p_brush);
+                let old_p = SelectObject(dis.hDC, p_pen);
+                let _ = RoundRect(dis.hDC, pill_rect.left, pill_rect.top, pill_rect.right, pill_rect.bottom, 20, 20);
+                SelectObject(dis.hDC, old_b);
+                SelectObject(dis.hDC, old_p);
+                let _ = DeleteObject(p_brush);
+                let _ = DeleteObject(p_pen);
+
+                let knob_x = if checked { 20 } else { 5 };
+                let k_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+                let k_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+                let old_kb = SelectObject(dis.hDC, k_brush);
+                let old_kp = SelectObject(dis.hDC, k_pen);
+                let _ = RoundRect(dis.hDC, knob_x, pill_y + 3, knob_x + 14, pill_y + 17, 14, 14);
+                SelectObject(dis.hDC, old_kb);
+                SelectObject(dis.hDC, old_kp);
+                let _ = DeleteObject(k_brush);
+                let _ = DeleteObject(k_pen);
+
+                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00F3F3F3));
+                let mut text_rect = RECT { left: 48, top: dis.rcItem.top, right: dis.rcItem.right, bottom: dis.rcItem.bottom };
+                DrawTextW(dis.hDC, &mut buf[..len as usize], &mut text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                let bg_color = match id {
+                    ID_BTN_APPLY_FMT => if pressed { 0x00B26200 } else { 0x00D47800 },
+                    ID_BTN_EXIT => if pressed { 0x0016209E } else { 0x001C2BC4 },
+                    _ => if pressed { 0x00454545 } else { 0x00373333 },
+                };
+                let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg_color));
+                let pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(bg_color));
+                let old_b = SelectObject(dis.hDC, brush);
+                let old_p = SelectObject(dis.hDC, pen);
+                let _ = RoundRect(dis.hDC, dis.rcItem.left, dis.rcItem.top, dis.rcItem.right, dis.rcItem.bottom, 8, 8);
+                SelectObject(dis.hDC, old_b);
+                SelectObject(dis.hDC, old_p);
+                let _ = DeleteObject(brush);
+                let _ = DeleteObject(pen);
+
+                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+                let mut r = dis.rcItem;
+                DrawTextW(dis.hDC, &mut buf[..len as usize], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
             LRESULT(1)
         }
         WM_CTLCOLORSTATIC => {
@@ -712,23 +759,17 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
         }
         WM_COMMAND => {
             let id = w_param.0 & 0xFFFF;
-            let get_chk = |cid: usize| -> bool {
+            let toggle_chk = |cid: usize, flag: &AtomicBool| {
+                let next = !flag.load(Ordering::Relaxed);
+                flag.store(next, Ordering::Relaxed);
+                save_config_from_atomics();
                 let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
-                SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
             };
             match id {
-                ID_CHK_AUDIO => {
-                    ENABLE_AUDIO.store(get_chk(ID_CHK_AUDIO), Ordering::Relaxed);
-                    save_config_from_atomics();
-                }
-                ID_CHK_CLOCK => {
-                    ENABLE_CLOCK.store(get_chk(ID_CHK_CLOCK), Ordering::Relaxed);
-                    save_config_from_atomics();
-                }
-                ID_CHK_CENTER => {
-                    ENABLE_CENTER.store(get_chk(ID_CHK_CENTER), Ordering::Relaxed);
-                    save_config_from_atomics();
-                }
+                ID_CHK_AUDIO => toggle_chk(ID_CHK_AUDIO, &ENABLE_AUDIO),
+                ID_CHK_CLOCK => toggle_chk(ID_CHK_CLOCK, &ENABLE_CLOCK),
+                ID_CHK_CENTER => toggle_chk(ID_CHK_CENTER, &ENABLE_CENTER),
                 ID_BTN_APPLY_FMT => {
                     let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_EDIT_FMT as i32).unwrap_or_default();
                     let mut buf = [0u16; 128];
