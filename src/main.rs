@@ -929,10 +929,10 @@ impl eframe::App for SettingsApp {
                 .fill(eframe::egui::Color32::from_rgb(196, 43, 28))
                 .rounding(eframe::egui::Rounding::same(8.0));
                 if cols[1].add_sized([w2, 34.0], exit_btn).clicked() {
-                    restore_defaults_on_exit();
                     let _ = std::process::Command::new("taskkill")
                         .args(["/F", "/IM", "taskbar_helper.exe"])
-                        .spawn();
+                        .output();
+                    restore_defaults_on_exit();
                     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                 }
             });
