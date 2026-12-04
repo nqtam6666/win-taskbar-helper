@@ -1,9 +1,12 @@
 #![windows_subsystem = "windows"]
 
 use std::ffi::OsString;
+use std::fs;
 use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr::null;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::OnceLock;
 
 use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -42,6 +45,74 @@ use windows::Win32::UI::WindowsAndMessaging::{
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static mut TOAST_TEXT: String = String::new();
+static CONFIG: OnceLock<AppConfig> = OnceLock::new();
+
+#[derive(Clone)]
+struct AppConfig {
+    enable_audio_switcher: bool,
+    enable_clock_date: bool,
+    enable_center_taskbar: bool,
+    audio_device_1: String,
+    audio_device_2: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            enable_audio_switcher: true,
+            enable_clock_date: true,
+            enable_center_taskbar: true,
+            audio_device_1: "Realtek".to_string(),
+            audio_device_2: "MCHOSE".to_string(),
+        }
+    }
+}
+
+fn config_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("config.ini")))
+        .unwrap_or_else(|| PathBuf::from("config.ini"))
+}
+
+fn load_config() -> &'static AppConfig {
+    CONFIG.get_or_init(|| {
+        let path = config_path();
+        let mut cfg = AppConfig::default();
+        if let Ok(content) = fs::read_to_string(&path) {
+            for line in content.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                    continue;
+                }
+                if let Some((k, v)) = line.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    match key {
+                        "enable_audio_switcher" => cfg.enable_audio_switcher = val.eq_ignore_ascii_case("true") || val == "1",
+                        "enable_clock_date" => cfg.enable_clock_date = val.eq_ignore_ascii_case("true") || val == "1",
+                        "enable_center_taskbar" => cfg.enable_center_taskbar = val.eq_ignore_ascii_case("true") || val == "1",
+                        "audio_device_1" if !val.is_empty() => cfg.audio_device_1 = val.to_string(),
+                        "audio_device_2" if !val.is_empty() => cfg.audio_device_2 = val.to_string(),
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            let default_ini = "\
+# Bat/tat tung chuc nang (true / false)\r\n\
+enable_audio_switcher=true\r\n\
+enable_clock_date=true\r\n\
+enable_center_taskbar=true\r\n\
+\r\n\
+# Tu khoa ten 2 thiet bi am thanh uu tien\r\n\
+audio_device_1=Realtek\r\n\
+audio_device_2=MCHOSE\r\n";
+            let _ = fs::write(&path, default_ini);
+        }
+        cfg
+    })
+}
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -150,10 +221,13 @@ fn toggle_preferred_devices() -> Option<String> {
     }
     let current_id = get_default_playback_id().unwrap_or_default();
 
-    let realtek = devices.iter().find(|d| d.name.to_lowercase().contains("realtek"));
-    let mchose = devices.iter().find(|d| d.name.to_lowercase().contains("mchose"));
+    let cfg = load_config();
+    let d1 = cfg.audio_device_1.to_lowercase();
+    let d2 = cfg.audio_device_2.to_lowercase();
+    let dev1 = devices.iter().find(|d| d.name.to_lowercase().contains(&d1));
+    let dev2 = devices.iter().find(|d| d.name.to_lowercase().contains(&d2));
 
-    let (first, second) = match (realtek, mchose) {
+    let (first, second) = match (dev1, dev2) {
         (Some(r), Some(m)) => (r, m),
         _ => (&devices[0], &devices[1]),
     };
@@ -416,8 +490,13 @@ fn main() {
             return;
         }
 
-        start_clock_date_sync();
-        start_center_taskbar();
+        let cfg = load_config();
+        if cfg.enable_clock_date {
+            start_clock_date_sync();
+        }
+        if cfg.enable_center_taskbar {
+            start_center_taskbar();
+        }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
         let h_instance = GetModuleHandleW(None).unwrap_or_default();
@@ -430,8 +509,10 @@ fn main() {
         };
         RegisterClassW(&wc);
 
-        if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
-            HOOK_HANDLE.store(hook.0 as isize, Ordering::Relaxed);
+        if cfg.enable_audio_switcher {
+            if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
+                HOOK_HANDLE.store(hook.0 as isize, Ordering::Relaxed);
+            }
         }
 
         let mut msg = MSG::default();
