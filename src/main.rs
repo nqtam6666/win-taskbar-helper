@@ -1042,6 +1042,12 @@ impl eframe::App for SettingsApp {
         let accent = eframe::egui::Color32::from_rgb(0, 120, 212);
 
         visuals.panel_fill = bg_window;
+        visuals.extreme_bg_color = if is_dark {
+            eframe::egui::Color32::from_rgb(24, 24, 27)
+        } else {
+            eframe::egui::Color32::from_rgb(249, 250, 251)
+        };
+        visuals.widgets.inactive.bg_stroke = eframe::egui::Stroke::new(1.0_f32, border_card);
         visuals.widgets.inactive.rounding = eframe::egui::Rounding::same(6.0);
         visuals.widgets.hovered.rounding = eframe::egui::Rounding::same(6.0);
         visuals.widgets.active.rounding = eframe::egui::Rounding::same(6.0);
@@ -1049,7 +1055,7 @@ impl eframe::App for SettingsApp {
 
         let card_frame = eframe::egui::Frame::none()
             .fill(bg_card)
-            .stroke(eframe::egui::Stroke::new(1.0, border_card))
+            .stroke(eframe::egui::Stroke::new(1.0_f32, border_card))
             .rounding(eframe::egui::Rounding::same(10.0))
             .inner_margin(eframe::egui::Margin::symmetric(14.0, 12.0));
 
@@ -1145,11 +1151,10 @@ impl eframe::App for SettingsApp {
 
             // Card 2: Clock Format
             card_frame.show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
                 ui.label(eframe::egui::RichText::new("Clock Format").size(13.5).strong().color(text_primary));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let edit_w = (ui.available_width() - 78.0).max(120.0);
+                    let edit_w = (ui.available_width() - 80.0).max(120.0);
                     let edit = eframe::egui::TextEdit::singleline(&mut self.format)
                         .desired_width(edit_w)
                         .margin(eframe::egui::Margin::symmetric(8.0, 6.0));
@@ -1210,7 +1215,7 @@ impl eframe::App for SettingsApp {
 
 fn run_settings_ui() {
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_inner_size([430.0, 425.0])
+        .with_inner_size([430.0, 485.0])
         .with_resizable(false)
         .with_maximize_button(false)
         .with_always_on_top();
