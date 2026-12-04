@@ -914,14 +914,7 @@ fn start_config_watcher() {
 }
 
 fn load_meo_icon() -> Option<eframe::egui::IconData> {
-    let bytes = include_bytes!("../meo.ico");
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    Some(eframe::egui::IconData {
-        rgba: img.into_raw(),
-        width: w,
-        height: h,
-    })
+    eframe::icon_data::from_png_bytes(include_bytes!("../meo.png")).ok()
 }
 
 struct SettingsApp {
