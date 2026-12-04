@@ -11,11 +11,9 @@ use std::sync::{Mutex, OnceLock};
 use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HBRUSH, HFONT,
-    LineTo, MoveToEx, PS_SOLID, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
+    CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HBRUSH, HFONT,
+    SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, ERole, IMMDeviceCollection, IMMDeviceEnumerator,
@@ -38,21 +36,18 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect, GetWindowTextW,
-    HWND_BROADCAST, KillTimer, MSG, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG,
-    SPI_GETWORKAREA, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetProcessDPIAware,
-    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
-    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_VISIBLE, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
+    FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect, HWND_BROADCAST,
+    KillTimer, MSG, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SPI_GETWORKAREA,
+    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageTimeoutW, SetProcessDPIAware, SetTimer, SetWindowPos, SetWindowsHookExW,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL,
+    WM_DESTROY, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, HHOOK,
+    MSLLHOOKSTRUCT, WindowFromPoint,
 };
 
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
-static SETTINGS_HWND: AtomicIsize = AtomicIsize::new(0);
 static SUPPRESS_NEXT_RBUTTONUP: AtomicBool = AtomicBool::new(false);
 static ENABLE_AUDIO: AtomicBool = AtomicBool::new(true);
 static ENABLE_CLOCK: AtomicBool = AtomicBool::new(true);
@@ -60,7 +55,11 @@ static ENABLE_CENTER: AtomicBool = AtomicBool::new(true);
 static DARK_MODE: AtomicBool = AtomicBool::new(true);
 static CLOCK_FORMAT: OnceLock<Mutex<String>> = OnceLock::new();
 static FORCE_CLOCK_REFRESH: AtomicBool = AtomicBool::new(false);
-static mut TOAST_TEXT: String = String::new();
+static TOAST_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn toast_text_lock() -> &'static Mutex<String> {
+    TOAST_TEXT.get_or_init(|| Mutex::new(String::new()))
+}
 
 fn clock_format_lock() -> &'static Mutex<String> {
     CLOCK_FORMAT.get_or_init(|| Mutex::new("hh:mm:ss tt | ddd, MMM dd yyyy".to_string()))
@@ -282,7 +281,9 @@ unsafe fn show_toast(text: &str) {
         let _ = DestroyWindow(HWND(prev as *mut _));
     }
 
-    TOAST_TEXT = text.to_string();
+    if let Ok(mut g) = toast_text_lock().lock() {
+        *g = text.to_string();
+    }
 
     let mut work_area = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
@@ -340,7 +341,8 @@ unsafe extern "system" fn toast_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, 
             );
             let old_font = SelectObject(hdc, font);
 
-            let mut wide: Vec<u16> = TOAST_TEXT.encode_utf16().collect();
+            let txt = toast_text_lock().lock().map(|g| g.clone()).unwrap_or_default();
+            let mut wide: Vec<u16> = txt.encode_utf16().collect();
             DrawTextW(hdc, &mut wide, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             SelectObject(hdc, old_font);
@@ -390,11 +392,6 @@ fn build_windows_time_format(user_fmt: &str) -> String {
                 .replace("yyyy", &format!("'{}'", yyyy))
         }
     }
-}
-
-fn update_clock_date_format(date_str: &str) {
-    let val = format!("hh:mm:ss tt ' | {}'", date_str);
-    set_time_format_raw(&val);
 }
 
 fn set_time_format_raw(val: &str) {
@@ -552,16 +549,6 @@ fn start_clock_date_sync() {
     });
 }
 
-const ID_CHK_AUDIO: usize = 101;
-const ID_CHK_CLOCK: usize = 102;
-const ID_CHK_CENTER: usize = 103;
-const ID_EDIT_FMT: usize = 104;
-const ID_BTN_APPLY_FMT: usize = 105;
-const ID_BTN_CLOSE: usize = 106;
-const ID_BTN_EXIT: usize = 107;
-const ID_CHK_STARTUP: usize = 108;
-const ID_CHK_DARK: usize = 109;
-
 fn is_startup_enabled() -> bool {
     let subkey = unsafe { w_str("Software\\Microsoft\\Windows\\CurrentVersion\\Run") };
     let name = unsafe { w_str("TaskbarHelper") };
@@ -601,90 +588,6 @@ unsafe fn w_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-unsafe fn show_settings_window() {
-    let existing = SETTINGS_HWND.load(Ordering::Relaxed);
-    if existing != 0 {
-        let hwnd = HWND(existing as *mut _);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        return;
-    }
-
-    let h_inst = GetModuleHandleW(None).unwrap_or_default();
-    let cls = w_str("TaskbarHelperSettings");
-    let title = w_str("Taskbar Helper");
-
-    let mut work_area = RECT::default();
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
-    let w = 460;
-    let h = 334;
-    let x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
-    let y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
-
-    let hwnd = CreateWindowExW(
-        WS_EX_TOPMOST,
-        PCWSTR(cls.as_ptr()),
-        PCWSTR(title.as_ptr()),
-        WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-        x, y, w, h,
-        None, None, h_inst, None,
-    ).unwrap_or_default();
-
-    if hwnd.0.is_null() {
-        return;
-    }
-    SETTINGS_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
-
-    let dark: i32 = if DARK_MODE.load(Ordering::Relaxed) { 1 } else { 0 };
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_USE_IMMERSIVE_DARK_MODE,
-        &dark as *const _ as *const _,
-        std::mem::size_of::<i32>() as u32,
-    );
-
-    let font_name = w_str("Segoe UI");
-    let font = CreateFontW(17, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
-    let btn_cls = w_str("BUTTON");
-    let edit_cls = w_str("EDIT");
-    let static_cls = w_str("STATIC");
-
-    let mk_ctrl = |c: &[u16], text: &str, style: u32, cx: i32, cy: i32, cw: i32, ch: i32, id: usize| {
-        let t = w_str(text);
-        let child = CreateWindowExW(
-            Default::default(),
-            PCWSTR(c.as_ptr()),
-            PCWSTR(t.as_ptr()),
-            windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(style),
-            cx, cy, cw, ch,
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::HMENU(id as *mut _),
-            h_inst,
-            None,
-        ).unwrap_or_default();
-        SendMessageW(child, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        child
-    };
-
-    // BS_OWNERDRAW = 0x000B
-    mk_ctrl(&btn_cls, "Ctrl + Click clock to cycle Audio Output", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 18, 400, 28, ID_CHK_AUDIO);
-    mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 52, 400, 28, ID_CHK_CLOCK);
-    mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 86, 400, 28, ID_CHK_CENTER);
-    mk_ctrl(&btn_cls, "Run at Windows Startup", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 120, 400, 28, ID_CHK_STARTUP);
-    mk_ctrl(&btn_cls, "Dark Mode UI", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 154, 400, 28, ID_CHK_DARK);
-
-    let cur_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
-    mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 194, 95, 22, 0);
-    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 190, 232, 26, ID_EDIT_FMT);
-    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 362, 190, 66, 26, ID_BTN_APPLY_FMT);
-
-    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 240, 194, 34, ID_BTN_CLOSE);
-    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 234, 240, 194, 34, ID_BTN_EXIT);
-
-    let _ = ShowWindow(hwnd, SW_SHOW);
-    let _ = SetForegroundWindow(hwnd);
-}
-
 fn restore_defaults_on_exit() {
     if ENABLE_CLOCK.load(Ordering::Relaxed) {
         set_time_format_raw("hh:mm:ss tt");
@@ -711,187 +614,6 @@ fn restore_defaults_on_exit() {
                 }
             }
         }
-    }
-}
-
-unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
-    match msg {
-        windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND => {
-            let is_dark = DARK_MODE.load(Ordering::Relaxed);
-            let bg = if is_dark { 0x001E1E1E } else { 0x00F3F3F3 };
-            let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
-            let mut rect = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
-            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg));
-            FillRect(hdc, &rect, brush);
-            let _ = DeleteObject(brush);
-            LRESULT(1)
-        }
-        WM_DRAWITEM => {
-            let is_dark = DARK_MODE.load(Ordering::Relaxed);
-            let dis = &*(l_param.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT);
-            let id = dis.CtlID as usize;
-            let pressed = (dis.itemState.0 & 0x0001) != 0;
-
-            let bg_win = CreateSolidBrush(windows::Win32::Foundation::COLORREF(if is_dark { 0x001E1E1E } else { 0x00F3F3F3 }));
-            FillRect(dis.hDC, &dis.rcItem, bg_win);
-            let _ = DeleteObject(bg_win);
-
-            let mut buf = [0u16; 96];
-            let len = GetWindowTextW(dis.hwndItem, &mut buf);
-            SetBkMode(dis.hDC, TRANSPARENT);
-
-            if id == ID_CHK_AUDIO || id == ID_CHK_CLOCK || id == ID_CHK_CENTER || id == ID_CHK_STARTUP || id == ID_CHK_DARK {
-                let checked = match id {
-                    ID_CHK_AUDIO => ENABLE_AUDIO.load(Ordering::Relaxed),
-                    ID_CHK_CLOCK => ENABLE_CLOCK.load(Ordering::Relaxed),
-                    ID_CHK_CENTER => ENABLE_CENTER.load(Ordering::Relaxed),
-                    ID_CHK_STARTUP => is_startup_enabled(),
-                    _ => is_dark,
-                };
-
-                let box_y = dis.rcItem.top + 4;
-                let box_rect = RECT { left: 2, top: box_y, right: 22, bottom: box_y + 20 };
-                let box_color = if checked { 0x00D47800 } else if is_dark { 0x002D2D30 } else { 0x00FFFFFF };
-                let border_color = if checked { 0x00D47800 } else { 0x00787878 };
-
-                let p_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(box_color));
-                let p_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(border_color));
-                let old_b = SelectObject(dis.hDC, p_brush);
-                let old_p = SelectObject(dis.hDC, p_pen);
-                let _ = RoundRect(dis.hDC, box_rect.left, box_rect.top, box_rect.right, box_rect.bottom, 5, 5);
-                SelectObject(dis.hDC, old_b);
-                SelectObject(dis.hDC, old_p);
-                let _ = DeleteObject(p_brush);
-                let _ = DeleteObject(p_pen);
-
-                if checked {
-                    SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-                    let mut chk_txt: Vec<u16> = "✓".encode_utf16().collect();
-                    let mut chk_rect = box_rect;
-                    DrawTextW(dis.hDC, &mut chk_txt, &mut chk_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                }
-
-                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(if is_dark { 0x00F3F3F3 } else { 0x001A1A1A }));
-                let mut text_rect = RECT { left: 32, top: dis.rcItem.top, right: dis.rcItem.right, bottom: dis.rcItem.bottom };
-                DrawTextW(dis.hDC, &mut buf[..len as usize], &mut text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            } else {
-                let (bg_color, txt_color) = match id {
-                    ID_BTN_APPLY_FMT => (if pressed { 0x00B26200 } else { 0x00D47800 }, 0x00FFFFFF),
-                    ID_BTN_EXIT => (if pressed { 0x0016209E } else { 0x001C2BC4 }, 0x00FFFFFF),
-                    _ => if is_dark {
-                        (if pressed { 0x00454545 } else { 0x00373333 }, 0x00FFFFFF)
-                    } else {
-                        (if pressed { 0x00D0D0D0 } else { 0x00E1E1E1 }, 0x001A1A1A)
-                    },
-                };
-                let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg_color));
-                let pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(bg_color));
-                let old_b = SelectObject(dis.hDC, brush);
-                let old_p = SelectObject(dis.hDC, pen);
-                let _ = RoundRect(dis.hDC, dis.rcItem.left, dis.rcItem.top, dis.rcItem.right, dis.rcItem.bottom, 8, 8);
-                SelectObject(dis.hDC, old_b);
-                SelectObject(dis.hDC, old_p);
-                let _ = DeleteObject(brush);
-                let _ = DeleteObject(pen);
-
-                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(txt_color));
-                let mut r = dis.rcItem;
-                DrawTextW(dis.hDC, &mut buf[..len as usize], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
-            LRESULT(1)
-        }
-        WM_CTLCOLORSTATIC => {
-            let is_dark = DARK_MODE.load(Ordering::Relaxed);
-            let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
-            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x00F3F3F3 } else { 0x001A1A1A }));
-            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x001E1E1E } else { 0x00F3F3F3 }));
-            static mut DARK_BRUSH: isize = 0;
-            static mut LIGHT_BRUSH: isize = 0;
-            if is_dark {
-                if DARK_BRUSH == 0 { DARK_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E)).0 as isize; }
-                LRESULT(DARK_BRUSH)
-            } else {
-                if LIGHT_BRUSH == 0 { LIGHT_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00F3F3F3)).0 as isize; }
-                LRESULT(LIGHT_BRUSH)
-            }
-        }
-        WM_CTLCOLOREDIT => {
-            let is_dark = DARK_MODE.load(Ordering::Relaxed);
-            let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
-            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x00FFFFFF } else { 0x001A1A1A }));
-            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x002D2D30 } else { 0x00FFFFFF }));
-            static mut EDIT_DARK_BRUSH: isize = 0;
-            static mut EDIT_LIGHT_BRUSH: isize = 0;
-            if is_dark {
-                if EDIT_DARK_BRUSH == 0 { EDIT_DARK_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x002D2D30)).0 as isize; }
-                LRESULT(EDIT_DARK_BRUSH)
-            } else {
-                if EDIT_LIGHT_BRUSH == 0 { EDIT_LIGHT_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00FFFFFF)).0 as isize; }
-                LRESULT(EDIT_LIGHT_BRUSH)
-            }
-        }
-        WM_COMMAND => {
-            let id = w_param.0 & 0xFFFF;
-            let toggle_chk = |cid: usize, flag: &AtomicBool| {
-                let next = !flag.load(Ordering::Relaxed);
-                flag.store(next, Ordering::Relaxed);
-                save_config_from_atomics();
-                let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, cid as i32).unwrap_or_default();
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
-            };
-            match id {
-                ID_CHK_AUDIO => toggle_chk(ID_CHK_AUDIO, &ENABLE_AUDIO),
-                ID_CHK_CLOCK => toggle_chk(ID_CHK_CLOCK, &ENABLE_CLOCK),
-                ID_CHK_CENTER => toggle_chk(ID_CHK_CENTER, &ENABLE_CENTER),
-                ID_CHK_STARTUP => {
-                    set_startup_enabled(!is_startup_enabled());
-                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_CHK_STARTUP as i32).unwrap_or_default();
-                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
-                }
-                ID_CHK_DARK => {
-                    let next = !DARK_MODE.load(Ordering::Relaxed);
-                    DARK_MODE.store(next, Ordering::Relaxed);
-                    save_config_from_atomics();
-                    let dark: i32 = if next { 1 } else { 0 };
-                    let _ = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_USE_IMMERSIVE_DARK_MODE,
-                        &dark as *const _ as *const _,
-                        std::mem::size_of::<i32>() as u32,
-                    );
-                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(hwnd, None, true);
-                }
-                ID_BTN_APPLY_FMT => {
-                    let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_EDIT_FMT as i32).unwrap_or_default();
-                    let mut buf = [0u16; 128];
-                    let len = GetWindowTextW(h, &mut buf);
-                    let fmt = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
-                    if !fmt.is_empty() {
-                        if let Ok(mut g) = clock_format_lock().lock() {
-                            *g = fmt;
-                        }
-                        FORCE_CLOCK_REFRESH.store(true, Ordering::Relaxed);
-                        save_config_from_atomics();
-                    }
-                }
-                ID_BTN_CLOSE => {
-                    let _ = DestroyWindow(hwnd);
-                }
-                ID_BTN_EXIT => {
-                    restore_defaults_on_exit();
-                    let _ = DestroyWindow(hwnd);
-                    PostQuitMessage(0);
-                }
-                _ => {}
-            }
-            LRESULT(0)
-        }
-        WM_DESTROY => {
-            SETTINGS_HWND.store(0, Ordering::Relaxed);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
     }
 }
 
@@ -1076,7 +798,7 @@ impl eframe::App for SettingsApp {
                         eframe::egui::RichText::new(label).size(12.0).color(text_primary),
                     )
                     .fill(bg_card)
-                    .stroke(eframe::egui::Stroke::new(1.0, border_card))
+                    .stroke(eframe::egui::Stroke::new(1.0_f32, border_card))
                     .rounding(eframe::egui::Rounding::same(14.0));
                     if ui.add_sized([76.0, 28.0], theme_btn).clicked() {
                         self.dark = !self.dark;
@@ -1189,7 +911,7 @@ impl eframe::App for SettingsApp {
                     eframe::egui::RichText::new("Hide").size(13.0).strong().color(text_primary),
                 )
                 .fill(bg_card)
-                .stroke(eframe::egui::Stroke::new(1.0, border_card))
+                .stroke(eframe::egui::Stroke::new(1.0_f32, border_card))
                 .rounding(eframe::egui::Rounding::same(8.0));
                 if cols[0].add_sized([w1, 34.0], hide_btn).clicked() {
                     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
@@ -1265,16 +987,6 @@ fn main() {
             ..Default::default()
         };
         RegisterClassW(&wc);
-
-        let settings_cls = w_str("TaskbarHelperSettings");
-        let swc = WNDCLASSW {
-            lpfnWndProc: Some(settings_wnd_proc),
-            hInstance: h_instance.into(),
-            hbrBackground: CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E)),
-            lpszClassName: PCWSTR(settings_cls.as_ptr()),
-            ..Default::default()
-        };
-        RegisterClassW(&swc);
 
         if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
             HOOK_HANDLE.store(hook.0 as isize, Ordering::Relaxed);
