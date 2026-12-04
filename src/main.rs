@@ -20,15 +20,10 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     STGM_READ,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegOpenKeyExW, RegSetValueExW};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
-};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, TreeScope_Children,
 };
@@ -36,20 +31,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetWindowRect, HWND_BROADCAST,
-    KillTimer, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
-    SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    KillTimer, MSG, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SPI_GETWORKAREA,
+    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageTimeoutW, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
     SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_DESTROY,
     WM_LBUTTONDOWN, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, HHOOK, MSLLHOOKSTRUCT, WindowFromPoint,
 };
 
-const CENTER_TASKBAR_PATH: &str =
-    r"D:\SOURCE\CenterTaskbar-master\CenterTaskbar\bin\Debug\net8.0-windows\CenterTaskbar.exe";
-
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
-static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static mut TOAST_TEXT: String = String::new();
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -274,16 +265,7 @@ unsafe extern "system" fn toast_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, 
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),
-        _ => {
-            let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
-            if tb_msg != 0 && msg == tb_msg {
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(800));
-                    restart_center_taskbar();
-                });
-            }
-            DefWindowProcW(hwnd, msg, w_param, l_param)
-        }
+        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
     }
 }
 
@@ -327,62 +309,6 @@ fn update_clock_date_format(date_str: &str) {
             );
         }
     }
-}
-
-fn is_center_taskbar_running() -> bool {
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return false;
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut found = false;
-        if Process32FirstW(snap, &mut entry).is_ok() {
-            loop {
-                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case("CenterTaskbar.exe") {
-                    found = true;
-                    break;
-                }
-                if Process32NextW(snap, &mut entry).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = windows::Win32::Foundation::CloseHandle(snap);
-        found
-    }
-}
-
-fn restart_center_taskbar() {
-    unsafe {
-        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            let mut entry = PROCESSENTRY32W {
-                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-            if Process32FirstW(snap, &mut entry).is_ok() {
-                loop {
-                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                    if name.eq_ignore_ascii_case("CenterTaskbar.exe") {
-                        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID) {
-                            let _ = TerminateProcess(h, 0);
-                            let _ = windows::Win32::Foundation::CloseHandle(h);
-                        }
-                    }
-                    if Process32NextW(snap, &mut entry).is_err() {
-                        break;
-                    }
-                }
-            }
-            let _ = windows::Win32::Foundation::CloseHandle(snap);
-        }
-    }
-    let _ = std::process::Command::new(CENTER_TASKBAR_PATH).spawn();
 }
 
 fn start_center_taskbar() {
@@ -503,18 +429,6 @@ fn main() {
             ..Default::default()
         };
         RegisterClassW(&wc);
-
-        let tb_msg_name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
-        TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(PCWSTR(tb_msg_name.as_ptr())), Ordering::Relaxed);
-
-        let _msg_hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(null()),
-            WS_POPUP,
-            0, 0, 0, 0,
-            None, None, h_instance, None,
-        );
 
         if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), h_instance, 0) {
             HOOK_HANDLE.store(hook.0 as isize, Ordering::Relaxed);
