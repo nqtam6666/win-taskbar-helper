@@ -57,6 +57,7 @@ static SUPPRESS_NEXT_RBUTTONUP: AtomicBool = AtomicBool::new(false);
 static ENABLE_AUDIO: AtomicBool = AtomicBool::new(true);
 static ENABLE_CLOCK: AtomicBool = AtomicBool::new(true);
 static ENABLE_CENTER: AtomicBool = AtomicBool::new(true);
+static DARK_MODE: AtomicBool = AtomicBool::new(true);
 static CLOCK_FORMAT: OnceLock<Mutex<String>> = OnceLock::new();
 static FORCE_CLOCK_REFRESH: AtomicBool = AtomicBool::new(false);
 static mut TOAST_TEXT: String = String::new();
@@ -92,6 +93,7 @@ fn load_config_into_atomics() {
                     "enable_audio_switcher" => audio = b,
                     "enable_clock_date" => clock = b,
                     "enable_center_taskbar" => center = b,
+                    "dark_mode" => DARK_MODE.store(b, Ordering::Relaxed),
                     "clock_format" if !val.is_empty() => {
                         if let Ok(mut f) = clock_format_lock().lock() {
                             *f = val.to_string();
@@ -114,10 +116,11 @@ fn load_config_into_atomics() {
 fn save_config_from_atomics() {
     let fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
     let ini = format!(
-        "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\nclock_format={}\r\n",
+        "# Bat/tat tung chuc nang (true / false)\r\nenable_audio_switcher={}\r\nenable_clock_date={}\r\nenable_center_taskbar={}\r\ndark_mode={}\r\nclock_format={}\r\n",
         ENABLE_AUDIO.load(Ordering::Relaxed),
         ENABLE_CLOCK.load(Ordering::Relaxed),
         ENABLE_CENTER.load(Ordering::Relaxed),
+        DARK_MODE.load(Ordering::Relaxed),
         fmt,
     );
     let _ = fs::write(config_path(), ini);
@@ -555,6 +558,7 @@ const ID_BTN_APPLY_FMT: usize = 105;
 const ID_BTN_CLOSE: usize = 106;
 const ID_BTN_EXIT: usize = 107;
 const ID_CHK_STARTUP: usize = 108;
+const ID_CHK_DARK: usize = 109;
 
 fn is_startup_enabled() -> bool {
     let subkey = unsafe { w_str("Software\\Microsoft\\Windows\\CurrentVersion\\Run") };
@@ -611,7 +615,7 @@ unsafe fn show_settings_window() {
     let mut work_area = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work_area as *mut _ as *mut _), Default::default());
     let w = 460;
-    let h = 300;
+    let h = 334;
     let x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
     let y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
 
@@ -629,7 +633,7 @@ unsafe fn show_settings_window() {
     }
     SETTINGS_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
 
-    let dark: i32 = 1;
+    let dark: i32 = if DARK_MODE.load(Ordering::Relaxed) { 1 } else { 0 };
     let _ = DwmSetWindowAttribute(
         hwnd,
         DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -665,14 +669,15 @@ unsafe fn show_settings_window() {
     mk_ctrl(&btn_cls, "Show Date + Time on 1 line (Small Taskbar)", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 52, 400, 28, ID_CHK_CLOCK);
     mk_ctrl(&btn_cls, "Auto-center Taskbar icons", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 86, 400, 28, ID_CHK_CENTER);
     mk_ctrl(&btn_cls, "Run at Windows Startup", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 120, 400, 28, ID_CHK_STARTUP);
+    mk_ctrl(&btn_cls, "Dark Mode UI", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 154, 400, 28, ID_CHK_DARK);
 
     let cur_fmt = clock_format_lock().lock().map(|g| g.clone()).unwrap_or_else(|_| "hh:mm:ss tt | ddd, MMM dd yyyy".to_string());
-    mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 160, 95, 22, 0);
-    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 156, 232, 26, ID_EDIT_FMT);
-    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 362, 156, 66, 26, ID_BTN_APPLY_FMT);
+    mk_ctrl(&static_cls, "Clock Format:", WS_CHILD.0 | WS_VISIBLE.0, 24, 194, 95, 22, 0);
+    mk_ctrl(&edit_cls, &cur_fmt, WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | 0x0080, 122, 190, 232, 26, ID_EDIT_FMT);
+    mk_ctrl(&btn_cls, "Apply", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 362, 190, 66, 26, ID_BTN_APPLY_FMT);
 
-    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 206, 194, 34, ID_BTN_CLOSE);
-    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 234, 206, 194, 34, ID_BTN_EXIT);
+    mk_ctrl(&btn_cls, "Hide", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 24, 240, 194, 34, ID_BTN_CLOSE);
+    mk_ctrl(&btn_cls, "Exit App", WS_CHILD.0 | WS_VISIBLE.0 | 0x000B, 234, 240, 194, 34, ID_BTN_EXIT);
 
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -709,12 +714,24 @@ fn restore_defaults_on_exit() {
 
 unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     match msg {
+        windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND => {
+            let is_dark = DARK_MODE.load(Ordering::Relaxed);
+            let bg = if is_dark { 0x001E1E1E } else { 0x00F3F3F3 };
+            let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
+            let mut rect = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
+            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg));
+            FillRect(hdc, &rect, brush);
+            let _ = DeleteObject(brush);
+            LRESULT(1)
+        }
         WM_DRAWITEM => {
+            let is_dark = DARK_MODE.load(Ordering::Relaxed);
             let dis = &*(l_param.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT);
             let id = dis.CtlID as usize;
             let pressed = (dis.itemState.0 & 0x0001) != 0;
 
-            let bg_win = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E));
+            let bg_win = CreateSolidBrush(windows::Win32::Foundation::COLORREF(if is_dark { 0x001E1E1E } else { 0x00F3F3F3 }));
             FillRect(dis.hDC, &dis.rcItem, bg_win);
             let _ = DeleteObject(bg_win);
 
@@ -722,17 +739,18 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
             let len = GetWindowTextW(dis.hwndItem, &mut buf);
             SetBkMode(dis.hDC, TRANSPARENT);
 
-            if id == ID_CHK_AUDIO || id == ID_CHK_CLOCK || id == ID_CHK_CENTER || id == ID_CHK_STARTUP {
+            if id == ID_CHK_AUDIO || id == ID_CHK_CLOCK || id == ID_CHK_CENTER || id == ID_CHK_STARTUP || id == ID_CHK_DARK {
                 let checked = match id {
                     ID_CHK_AUDIO => ENABLE_AUDIO.load(Ordering::Relaxed),
                     ID_CHK_CLOCK => ENABLE_CLOCK.load(Ordering::Relaxed),
                     ID_CHK_CENTER => ENABLE_CENTER.load(Ordering::Relaxed),
-                    _ => is_startup_enabled(),
+                    ID_CHK_STARTUP => is_startup_enabled(),
+                    _ => is_dark,
                 };
 
                 let box_y = dis.rcItem.top + 4;
                 let box_rect = RECT { left: 2, top: box_y, right: 22, bottom: box_y + 20 };
-                let box_color = if checked { 0x00D47800 } else { 0x002D2D30 };
+                let box_color = if checked { 0x00D47800 } else if is_dark { 0x002D2D30 } else { 0x00FFFFFF };
                 let border_color = if checked { 0x00D47800 } else { 0x00787878 };
 
                 let p_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(box_color));
@@ -752,14 +770,18 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                     DrawTextW(dis.hDC, &mut chk_txt, &mut chk_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
 
-                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00F3F3F3));
+                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(if is_dark { 0x00F3F3F3 } else { 0x001A1A1A }));
                 let mut text_rect = RECT { left: 32, top: dis.rcItem.top, right: dis.rcItem.right, bottom: dis.rcItem.bottom };
                 DrawTextW(dis.hDC, &mut buf[..len as usize], &mut text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             } else {
-                let bg_color = match id {
-                    ID_BTN_APPLY_FMT => if pressed { 0x00B26200 } else { 0x00D47800 },
-                    ID_BTN_EXIT => if pressed { 0x0016209E } else { 0x001C2BC4 },
-                    _ => if pressed { 0x00454545 } else { 0x00373333 },
+                let (bg_color, txt_color) = match id {
+                    ID_BTN_APPLY_FMT => (if pressed { 0x00B26200 } else { 0x00D47800 }, 0x00FFFFFF),
+                    ID_BTN_EXIT => (if pressed { 0x0016209E } else { 0x001C2BC4 }, 0x00FFFFFF),
+                    _ => if is_dark {
+                        (if pressed { 0x00454545 } else { 0x00373333 }, 0x00FFFFFF)
+                    } else {
+                        (if pressed { 0x00D0D0D0 } else { 0x00E1E1E1 }, 0x001A1A1A)
+                    },
                 };
                 let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(bg_color));
                 let pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(bg_color));
@@ -771,31 +793,41 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                 let _ = DeleteObject(brush);
                 let _ = DeleteObject(pen);
 
-                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+                SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(txt_color));
                 let mut r = dis.rcItem;
                 DrawTextW(dis.hDC, &mut buf[..len as usize], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             LRESULT(1)
         }
         WM_CTLCOLORSTATIC => {
+            let is_dark = DARK_MODE.load(Ordering::Relaxed);
             let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
-            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00F3F3F3));
-            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(0x001E1E1E));
+            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x00F3F3F3 } else { 0x001A1A1A }));
+            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x001E1E1E } else { 0x00F3F3F3 }));
             static mut DARK_BRUSH: isize = 0;
-            if DARK_BRUSH == 0 {
-                DARK_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E)).0 as isize;
+            static mut LIGHT_BRUSH: isize = 0;
+            if is_dark {
+                if DARK_BRUSH == 0 { DARK_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001E1E1E)).0 as isize; }
+                LRESULT(DARK_BRUSH)
+            } else {
+                if LIGHT_BRUSH == 0 { LIGHT_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00F3F3F3)).0 as isize; }
+                LRESULT(LIGHT_BRUSH)
             }
-            LRESULT(DARK_BRUSH)
         }
         WM_CTLCOLOREDIT => {
+            let is_dark = DARK_MODE.load(Ordering::Relaxed);
             let hdc = windows::Win32::Graphics::Gdi::HDC(w_param.0 as *mut _);
-            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(0x002D2D30));
-            static mut EDIT_BRUSH: isize = 0;
-            if EDIT_BRUSH == 0 {
-                EDIT_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x002D2D30)).0 as isize;
+            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x00FFFFFF } else { 0x001A1A1A }));
+            SetBkColor(hdc, windows::Win32::Foundation::COLORREF(if is_dark { 0x002D2D30 } else { 0x00FFFFFF }));
+            static mut EDIT_DARK_BRUSH: isize = 0;
+            static mut EDIT_LIGHT_BRUSH: isize = 0;
+            if is_dark {
+                if EDIT_DARK_BRUSH == 0 { EDIT_DARK_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x002D2D30)).0 as isize; }
+                LRESULT(EDIT_DARK_BRUSH)
+            } else {
+                if EDIT_LIGHT_BRUSH == 0 { EDIT_LIGHT_BRUSH = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00FFFFFF)).0 as isize; }
+                LRESULT(EDIT_LIGHT_BRUSH)
             }
-            LRESULT(EDIT_BRUSH)
         }
         WM_COMMAND => {
             let id = w_param.0 & 0xFFFF;
@@ -814,6 +846,19 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                     set_startup_enabled(!is_startup_enabled());
                     let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_CHK_STARTUP as i32).unwrap_or_default();
                     let _ = windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
+                }
+                ID_CHK_DARK => {
+                    let next = !DARK_MODE.load(Ordering::Relaxed);
+                    DARK_MODE.store(next, Ordering::Relaxed);
+                    save_config_from_atomics();
+                    let dark: i32 = if next { 1 } else { 0 };
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &dark as *const _ as *const _,
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(hwnd, None, true);
                 }
                 ID_BTN_APPLY_FMT => {
                     let h = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_EDIT_FMT as i32).unwrap_or_default();
