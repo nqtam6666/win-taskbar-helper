@@ -915,7 +915,7 @@ fn start_config_watcher() {
 
 fn load_meo_icon() -> Option<eframe::egui::IconData> {
     let bytes = include_bytes!("../meo.ico");
-    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico).ok()?.to_rgba8();
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     Some(eframe::egui::IconData {
         rgba: img.into_raw(),
@@ -994,15 +994,17 @@ impl eframe::App for SettingsApp {
             });
 
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                if ui.add_sized([180.0, 32.0], eframe::egui::Button::new("Hide")).clicked() {
+            ui.columns(2, |cols| {
+                let w = cols[0].available_width();
+                if cols[0].add_sized([w, 32.0], eframe::egui::Button::new("Hide")).clicked() {
                     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                 }
                 let exit_btn = eframe::egui::Button::new(
                     eframe::egui::RichText::new("Exit App").color(eframe::egui::Color32::WHITE),
                 )
                 .fill(eframe::egui::Color32::from_rgb(196, 43, 28));
-                if ui.add_sized([180.0, 32.0], exit_btn).clicked() {
+                let w2 = cols[1].available_width();
+                if cols[1].add_sized([w2, 32.0], exit_btn).clicked() {
                     restore_defaults_on_exit();
                     let _ = std::process::Command::new("taskkill")
                         .args(["/F", "/IM", "taskbar_helper.exe"])
