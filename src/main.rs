@@ -951,61 +951,252 @@ impl SettingsApp {
     }
 }
 
+fn toggle_switch(ui: &mut eframe::egui::Ui, on: &mut bool, is_dark: bool) -> eframe::egui::Response {
+    let desired_size = eframe::egui::vec2(40.0, 22.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, eframe::egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let radius = 0.5 * rect.height();
+        let off_bg = if is_dark {
+            eframe::egui::Color32::from_rgb(63, 63, 70)
+        } else {
+            eframe::egui::Color32::from_rgb(209, 213, 219)
+        };
+        let on_bg = eframe::egui::Color32::from_rgb(0, 120, 212);
+        let bg = eframe::egui::Color32::from_rgb(
+            (off_bg.r() as f32 + (on_bg.r() as f32 - off_bg.r() as f32) * how_on) as u8,
+            (off_bg.g() as f32 + (on_bg.g() as f32 - off_bg.g() as f32) * how_on) as u8,
+            (off_bg.b() as f32 + (on_bg.b() as f32 - off_bg.b() as f32) * how_on) as u8,
+        );
+        ui.painter().rect_filled(rect, radius, bg);
+
+        let circle_x = eframe::egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let center = eframe::egui::pos2(circle_x, rect.center().y);
+        ui.painter().circle_filled(center, 0.72 * radius, eframe::egui::Color32::WHITE);
+    }
+    response
+}
+
+fn setting_row(
+    ui: &mut eframe::egui::Ui,
+    title: &str,
+    desc: &str,
+    val: &mut bool,
+    is_dark: bool,
+    text_primary: eframe::egui::Color32,
+    text_muted: eframe::egui::Color32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(eframe::egui::RichText::new(title).size(13.5).strong().color(text_primary));
+            ui.label(eframe::egui::RichText::new(desc).size(11.5).color(text_muted));
+        });
+        ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
+            if toggle_switch(ui, val, is_dark).changed() {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(if self.dark {
+        let is_dark = self.dark;
+        let mut visuals = if is_dark {
             eframe::egui::Visuals::dark()
         } else {
             eframe::egui::Visuals::light()
-        });
+        };
 
-        eframe::egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(6.0);
+        let bg_window = if is_dark {
+            eframe::egui::Color32::from_rgb(24, 24, 27)
+        } else {
+            eframe::egui::Color32::from_rgb(243, 244, 246)
+        };
+        let bg_card = if is_dark {
+            eframe::egui::Color32::from_rgb(34, 34, 38)
+        } else {
+            eframe::egui::Color32::WHITE
+        };
+        let border_card = if is_dark {
+            eframe::egui::Color32::from_rgb(48, 48, 54)
+        } else {
+            eframe::egui::Color32::from_rgb(229, 231, 235)
+        };
+        let text_primary = if is_dark {
+            eframe::egui::Color32::from_rgb(244, 244, 245)
+        } else {
+            eframe::egui::Color32::from_rgb(24, 24, 27)
+        };
+        let text_muted = if is_dark {
+            eframe::egui::Color32::from_rgb(161, 161, 170)
+        } else {
+            eframe::egui::Color32::from_rgb(107, 114, 128)
+        };
+        let accent = eframe::egui::Color32::from_rgb(0, 120, 212);
+
+        visuals.panel_fill = bg_window;
+        visuals.widgets.inactive.rounding = eframe::egui::Rounding::same(6.0);
+        visuals.widgets.hovered.rounding = eframe::egui::Rounding::same(6.0);
+        visuals.widgets.active.rounding = eframe::egui::Rounding::same(6.0);
+        ctx.set_visuals(visuals);
+
+        let card_frame = eframe::egui::Frame::none()
+            .fill(bg_card)
+            .stroke(eframe::egui::Stroke::new(1.0, border_card))
+            .rounding(eframe::egui::Rounding::same(10.0))
+            .inner_margin(eframe::egui::Margin::symmetric(14.0, 12.0));
+
+        let panel_frame = eframe::egui::Frame::none()
+            .fill(bg_window)
+            .inner_margin(eframe::egui::Margin::symmetric(16.0, 14.0));
+
+        eframe::egui::CentralPanel::default().frame(panel_frame).show(ctx, |ui| {
+            // Header
             ui.horizontal(|ui| {
-                ui.heading("Taskbar Helper");
+                ui.vertical(|ui| {
+                    ui.label(eframe::egui::RichText::new("Taskbar Helper").size(18.0).strong().color(text_primary));
+                    ui.label(eframe::egui::RichText::new("Windows Taskbar Utility").size(11.5).color(text_muted));
+                });
                 ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
-                    let theme_icon = if self.dark { "☀" } else { "🌙" };
-                    if ui.button(theme_icon).clicked() {
+                    let label = if is_dark { "☀ Light" } else { "🌙 Dark" };
+                    let theme_btn = eframe::egui::Button::new(
+                        eframe::egui::RichText::new(label).size(12.0).color(text_primary),
+                    )
+                    .fill(bg_card)
+                    .stroke(eframe::egui::Stroke::new(1.0, border_card))
+                    .rounding(eframe::egui::Rounding::same(14.0));
+                    if ui.add_sized([76.0, 28.0], theme_btn).clicked() {
                         self.dark = !self.dark;
                         self.save_cfg();
                     }
                 });
             });
-            ui.add_space(8.0);
 
+            ui.add_space(12.0);
+
+            // Card 1: Features
             let mut changed = false;
-            changed |= ui.checkbox(&mut self.audio, "Ctrl + Click clock to cycle Audio Output").changed();
-            changed |= ui.checkbox(&mut self.clock, "Show Date + Time on 1 line (Small Taskbar)").changed();
-            changed |= ui.checkbox(&mut self.center, "Auto-center Taskbar icons").changed();
-            if ui.checkbox(&mut self.startup, "Run at Windows Startup").changed() {
-                set_startup_enabled(self.startup);
-            }
+            card_frame.show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                changed |= setting_row(
+                    ui,
+                    "Audio Output Switcher",
+                    "Ctrl + Click clock to cycle playback devices",
+                    &mut self.audio,
+                    is_dark,
+                    text_primary,
+                    text_muted,
+                );
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                changed |= setting_row(
+                    ui,
+                    "1-Line Taskbar Clock",
+                    "Show date & time on small taskbar",
+                    &mut self.clock,
+                    is_dark,
+                    text_primary,
+                    text_muted,
+                );
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                changed |= setting_row(
+                    ui,
+                    "Center Taskbar Icons",
+                    "Automatically keep taskbar icons centered",
+                    &mut self.center,
+                    is_dark,
+                    text_primary,
+                    text_muted,
+                );
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                if setting_row(
+                    ui,
+                    "Run at Windows Startup",
+                    "Launch automatically when Windows starts",
+                    &mut self.startup,
+                    is_dark,
+                    text_primary,
+                    text_muted,
+                ) {
+                    set_startup_enabled(self.startup);
+                }
+            });
 
             if changed {
                 self.save_cfg();
             }
 
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label("Clock Format:");
-                ui.add(eframe::egui::TextEdit::singleline(&mut self.format).desired_width(220.0));
-                if ui.button("Apply").clicked() {
-                    self.save_cfg();
-                }
+
+            // Card 2: Clock Format
+            card_frame.show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(eframe::egui::RichText::new("Clock Format").size(13.5).strong().color(text_primary));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let edit_w = (ui.available_width() - 78.0).max(120.0);
+                    let edit = eframe::egui::TextEdit::singleline(&mut self.format)
+                        .desired_width(edit_w)
+                        .margin(eframe::egui::Margin::symmetric(8.0, 6.0));
+                    let resp = ui.add(edit);
+
+                    let apply_btn = eframe::egui::Button::new(
+                        eframe::egui::RichText::new("Apply").size(12.5).strong().color(eframe::egui::Color32::WHITE),
+                    )
+                    .fill(accent)
+                    .rounding(eframe::egui::Rounding::same(6.0));
+
+                    if ui.add_sized([70.0, 28.0], apply_btn).clicked()
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(eframe::egui::Key::Enter)))
+                    {
+                        self.save_cfg();
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    eframe::egui::RichText::new("Tokens: hh, HH, mm, ss, tt, ddd, MMM, dd, MM, yyyy")
+                        .size(11.0)
+                        .color(text_muted),
+                );
             });
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
+
+            // Footer
             ui.columns(2, |cols| {
-                let w = cols[0].available_width();
-                if cols[0].add_sized([w, 32.0], eframe::egui::Button::new("Hide")).clicked() {
+                let w1 = cols[0].available_width();
+                let hide_btn = eframe::egui::Button::new(
+                    eframe::egui::RichText::new("Hide").size(13.0).strong().color(text_primary),
+                )
+                .fill(bg_card)
+                .stroke(eframe::egui::Stroke::new(1.0, border_card))
+                .rounding(eframe::egui::Rounding::same(8.0));
+                if cols[0].add_sized([w1, 34.0], hide_btn).clicked() {
                     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                 }
-                let exit_btn = eframe::egui::Button::new(
-                    eframe::egui::RichText::new("Exit App").color(eframe::egui::Color32::WHITE),
-                )
-                .fill(eframe::egui::Color32::from_rgb(196, 43, 28));
+
                 let w2 = cols[1].available_width();
-                if cols[1].add_sized([w2, 32.0], exit_btn).clicked() {
+                let exit_btn = eframe::egui::Button::new(
+                    eframe::egui::RichText::new("Exit App").size(13.0).strong().color(eframe::egui::Color32::WHITE),
+                )
+                .fill(eframe::egui::Color32::from_rgb(196, 43, 28))
+                .rounding(eframe::egui::Rounding::same(8.0));
+                if cols[1].add_sized([w2, 34.0], exit_btn).clicked() {
                     restore_defaults_on_exit();
                     let _ = std::process::Command::new("taskkill")
                         .args(["/F", "/IM", "taskbar_helper.exe"])
@@ -1019,8 +1210,9 @@ impl eframe::App for SettingsApp {
 
 fn run_settings_ui() {
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_inner_size([420.0, 270.0])
+        .with_inner_size([430.0, 425.0])
         .with_resizable(false)
+        .with_maximize_button(false)
         .with_always_on_top();
     if let Some(icon) = load_meo_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
