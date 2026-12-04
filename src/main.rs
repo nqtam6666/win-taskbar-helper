@@ -464,8 +464,10 @@ fn start_center_taskbar() {
 
                                 let mut tray_rect = RECT::default();
                                 let mut sw_rect = RECT::default();
+                                let mut list_rect = RECT::default();
                                 if GetWindowRect(shell_tray, &mut tray_rect).is_ok()
                                     && GetWindowRect(task_sw, &mut sw_rect).is_ok()
+                                    && GetWindowRect(task_list, &mut list_rect).is_ok()
                                 {
                                     if let Ok(elem) = uia.ElementFromHandle(task_list) {
                                         if let Ok(children) = elem.FindAll(TreeScope_Children, &true_cond) {
@@ -492,7 +494,8 @@ fn start_center_taskbar() {
                                                     let max_offset = (sw_rect.right - sw_rect.left) - buttons_w;
                                                     if offset > max_offset && max_offset >= 0 { offset = max_offset; }
 
-                                                    if (offset - last_offset).abs() > 1 {
+                                                    let current_offset = list_rect.left - sw_rect.left;
+                                                    if (offset - current_offset).abs() > 1 {
                                                         let _ = SetWindowPos(
                                                             task_list,
                                                             None,
@@ -727,34 +730,30 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, w_param: WPARA
                     _ => is_startup_enabled(),
                 };
 
-                let pill_y = dis.rcItem.top + 4;
-                let pill_rect = RECT { left: 2, top: pill_y, right: 38, bottom: pill_y + 20 };
-                let pill_color = if checked { 0x00D47800 } else { 0x003E3E42 };
-                let border_color = if checked { 0x00D47800 } else { 0x00686868 };
+                let box_y = dis.rcItem.top + 4;
+                let box_rect = RECT { left: 2, top: box_y, right: 22, bottom: box_y + 20 };
+                let box_color = if checked { 0x00D47800 } else { 0x002D2D30 };
+                let border_color = if checked { 0x00D47800 } else { 0x00787878 };
 
-                let p_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(pill_color));
+                let p_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(box_color));
                 let p_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(border_color));
                 let old_b = SelectObject(dis.hDC, p_brush);
                 let old_p = SelectObject(dis.hDC, p_pen);
-                let _ = RoundRect(dis.hDC, pill_rect.left, pill_rect.top, pill_rect.right, pill_rect.bottom, 6, 6);
+                let _ = RoundRect(dis.hDC, box_rect.left, box_rect.top, box_rect.right, box_rect.bottom, 5, 5);
                 SelectObject(dis.hDC, old_b);
                 SelectObject(dis.hDC, old_p);
                 let _ = DeleteObject(p_brush);
                 let _ = DeleteObject(p_pen);
 
-                let knob_x = if checked { 20 } else { 5 };
-                let k_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-                let k_pen = CreatePen(PS_SOLID, 1, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-                let old_kb = SelectObject(dis.hDC, k_brush);
-                let old_kp = SelectObject(dis.hDC, k_pen);
-                let _ = RoundRect(dis.hDC, knob_x, pill_y + 3, knob_x + 14, pill_y + 17, 4, 4);
-                SelectObject(dis.hDC, old_kb);
-                SelectObject(dis.hDC, old_kp);
-                let _ = DeleteObject(k_brush);
-                let _ = DeleteObject(k_pen);
+                if checked {
+                    SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+                    let mut chk_txt: Vec<u16> = "✓".encode_utf16().collect();
+                    let mut chk_rect = box_rect;
+                    DrawTextW(dis.hDC, &mut chk_txt, &mut chk_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
 
                 SetTextColor(dis.hDC, windows::Win32::Foundation::COLORREF(0x00F3F3F3));
-                let mut text_rect = RECT { left: 48, top: dis.rcItem.top, right: dis.rcItem.right, bottom: dis.rcItem.bottom };
+                let mut text_rect = RECT { left: 32, top: dis.rcItem.top, right: dis.rcItem.right, bottom: dis.rcItem.bottom };
                 DrawTextW(dis.hDC, &mut buf[..len as usize], &mut text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             } else {
                 let bg_color = match id {
